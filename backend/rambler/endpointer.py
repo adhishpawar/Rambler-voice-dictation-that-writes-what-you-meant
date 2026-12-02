@@ -25,6 +25,11 @@ class Endpointer:
     def speaking(self) -> bool:
         return self._speaking
 
+    def reset(self) -> None:
+        self._speaking = False
+        self._speech_ms = self._silence_ms = 0
+        self._partial_is_command = False
+
     def update_partial(self, text: str) -> None:
         self._partial_is_command = bool(text) and match_command(text) is not None
 
