@@ -21,12 +21,17 @@ log = logging.getLogger("rambler.server")
 PREROLL_FRAMES = 10                      # ~300 ms of audio kept so the first syllable is not clipped
 
 
-def _default_asr() -> ASRAdapter:
-    s = get_settings()
-    if s.asr_backend == "whisper":
-        from .asr_whisper import WhisperRemoteASR
-        return WhisperRemoteASR(s.whisper_url)
-    raise RuntimeError(f"unsupported ASR_BACKEND={s.asr_backend!r}")
+def _make_default_asr(tracker: UsageTracker) -> Callable[[], ASRAdapter]:
+    def make() -> ASRAdapter:
+        s = get_settings()
+        if s.asr_backend == "gemini_live":
+            from .asr_gemini import make_gemini_asr
+            return make_gemini_asr(s.gemini_api_key, s.live_model, tracker)
+        if s.asr_backend == "whisper":
+            from .asr_whisper import WhisperRemoteASR
+            return WhisperRemoteASR(s.whisper_url)
+        raise RuntimeError(f"unsupported ASR_BACKEND={s.asr_backend!r}")
+    return make
 
 
 def _make_default_processor(tracker: UsageTracker) -> Callable[[], ContentProcessor]:
@@ -37,12 +42,13 @@ def _make_default_processor(tracker: UsageTracker) -> Callable[[], ContentProces
     return make
 
 
-def create_app(asr_factory: Callable[[], ASRAdapter] = _default_asr,
+def create_app(asr_factory: Callable[[], ASRAdapter] | None = None,
                processor_factory: Callable[[], ContentProcessor] | None = None,
                vad_factory: Callable[[], VAD] = EnergyVAD,
                tracker: UsageTracker | None = None) -> FastAPI:
     s = get_settings()
     tracker = tracker or UsageTracker(s.usage_log, s.price_in_per_m, s.price_out_per_m)
+    asr_factory = asr_factory or _make_default_asr(tracker)
     processor_factory = processor_factory or _make_default_processor(tracker)
     app = FastAPI(title="Rambler")
 
@@ -117,7 +123,8 @@ def create_app(asr_factory: Callable[[], ASRAdapter] = _default_asr,
                 except Exception as e:
                     log.warning("ASR connect failed: %s", e)
                     detail = ("speech service not running - start it with: python -m asr_service.server"
-                              if isinstance(e, OSError) else f"speech service unavailable ({e})")
+                              if isinstance(e, OSError) and s.asr_backend == "whisper"
+                              else f"speech service unavailable ({type(e).__name__})")
                     await send({"type": "status", "value": "error", "detail": detail})
                     return
                 pump = asyncio.create_task(pump_events())

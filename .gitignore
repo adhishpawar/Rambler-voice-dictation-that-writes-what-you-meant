@@ -6,3 +6,4 @@ frontend/dist/
 *.wav
 usage.jsonl
 eval/last_run.json
+scripts/wavs/

@@ -1,0 +1,222 @@
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from rambler.asr_base import AsrEvent
+from rambler.asr_gemini import GeminiLiveASR, map_message, reconcile
+from rambler.usage import UsageTracker
+
+FRAME = b"\x01\x00" * 480        # 30 ms
+
+
+class FakeTransport:
+    def __init__(self, on_end=(), fail_send_after=None):
+        self.q: asyncio.Queue = asyncio.Queue()
+        self.on_end, self.fail_send_after = list(on_end), fail_send_after
+        self.sent: list[int] = []
+        self.started = self.ended = 0
+        self.closed = False
+
+    def push(self, ev):
+        self.q.put_nowait(ev)
+
+    async def send_audio(self, pcm):
+        if self.fail_send_after is not None and len(self.sent) >= self.fail_send_after:
+            raise ConnectionError("boom")
+        self.sent.append(len(pcm))
+
+    async def activity_start(self): self.started += 1
+
+    async def activity_end(self):
+        self.ended += 1
+        for ev in self.on_end:
+            self.push(ev)
+
+    async def events(self):
+        while True:
+            ev = await self.q.get()
+            if ev is None:
+                return
+            yield ev
+
+    async def close(self):
+        self.closed = True
+        self.q.put_nowait(None)
+
+
+class Factory:
+    def __init__(self, *transports):
+        self.transports, self.calls = list(transports), 0
+
+    async def __call__(self):
+        self.calls += 1
+        if not self.transports:
+            raise ConnectionError("no more")
+        return self.transports.pop(0)
+
+
+async def next_event(it, timeout=2.0):
+    return await asyncio.wait_for(it.__anext__(), timeout)
+
+
+async def until_final(it):
+    out = []
+    while True:
+        ev = await next_event(it)
+        out.append(ev)
+        if ev.kind == "final":
+            return out
+
+
+def make(tr, **kw):
+    kw.setdefault("backoff_s", 0.01)
+    kw.setdefault("finalize_timeout_s", 0.2)
+    return GeminiLiveASR(Factory(tr), **kw)
+
+
+async def test_cumulative_partials_then_one_final():
+    tr = FakeTransport(on_end=[("final_part", "Hi there."), ("done",)])
+    asr = make(tr); await asr.connect(); it = asr.events()
+    await asr.activity_start()
+    tr.push(("interim", "Hi")); tr.push(("interim", "Hi there"))
+    await asyncio.sleep(0.05)
+    await asr.activity_end()
+    assert await until_final(it) == [AsrEvent("partial", "Hi"), AsrEvent("partial", "Hi there"),
+                                     AsrEvent("final", "Hi there.")]
+    await asr.close()
+
+
+def test_clean_transcript_turns_brace_tokens_back_into_spoken_words():
+    from rambler.asr_gemini import clean_transcript
+    assert clean_transcript("Hi Rahul {comma} new line I will see you tomorrow {fullstop}") == \
+        "Hi Rahul comma new line I will see you tomorrow full stop"
+    assert clean_transcript("First item {comma} new paragraph {second item") == "First item comma new paragraph second item"
+    assert clean_transcript("{newline} next") == "new line next"
+    assert clean_transcript("plain text, kept.") == "plain text, kept."
+    assert clean_transcript("Hi,\nthere") == "Hi,\nthere"
+
+
+def test_reconcile():
+    assert reconcile("Hi Rahul, new line I will", "Hi Rahul, I will") == "Hi Rahul, new line I will"
+    assert reconcile("and colon cancer", "and cancer") == "and colon cancer"
+    assert reconcile("and colon cancer", "and cancer:") == "and cancer:"          # symbol present: Gemini converted it
+    assert reconcile("Hi, new line", "Hi,\n") == "Hi,\n"
+    assert reconcile("so and so", "So and so.") == "So and so."
+    assert reconcile("", "x") == "x" and reconcile("only interim", "") == "only interim"
+
+
+async def test_final_falls_back_to_interim_when_words_dropped():
+    tr = FakeTransport(on_end=[("final_part", "Hi Rahul, I will see you."), ("done",)])
+    asr = make(tr); await asr.connect(); it = asr.events()
+    await asr.activity_start()
+    tr.push(("interim", "Hi Rahul, comma new line I will see you.")); await asyncio.sleep(0.05)
+    await asr.activity_end()
+    assert (await until_final(it))[-1] == AsrEvent("final", "Hi Rahul, comma new line I will see you.")
+    await asr.close()
+
+
+async def test_missing_generation_complete_times_out_to_final():
+    tr = FakeTransport(on_end=[("final_part", "Hello.")])               # no "done"
+    asr = make(tr, finalize_timeout_s=0.1); await asr.connect(); it = asr.events()
+    await asr.activity_start(); await asr.activity_end()
+    assert (await until_final(it))[-1] == AsrEvent("final", "Hello.")
+    await asr.close()
+
+
+async def test_final_is_emitted_shortly_after_the_transcript_without_waiting_for_done():
+    import time
+    tr = FakeTransport(on_end=[("final_part", "New line.")])            # "done" would only come much later
+    asr = make(tr, finalize_timeout_s=2.0, grace_s=0.1); await asr.connect(); it = asr.events()
+    await asr.activity_start(); await asr.activity_end()
+    t0 = time.monotonic()
+    assert (await until_final(it))[-1] == AsrEvent("final", "New line.")
+    assert time.monotonic() - t0 < 0.6
+    await asr.close()
+
+
+async def test_empty_utterance_gives_empty_final():
+    asr = make(FakeTransport(), finalize_timeout_s=0.05); await asr.connect(); it = asr.events()
+    await asr.activity_start(); await asr.activity_end()
+    assert (await until_final(it))[-1] == AsrEvent("final", "")
+    await asr.close()
+
+
+async def test_audio_is_batched_to_100ms_and_flushed_on_end():
+    tr = FakeTransport(on_end=[("done",)])
+    asr = make(tr); await asr.connect(); it = asr.events()
+    await asr.activity_start()
+    for _ in range(4):                                                  # 4 x 960 B = 3840 B
+        await asr.send_audio(FRAME)
+    assert tr.sent == [3200]
+    await asr.activity_end()
+    assert tr.sent == [3200, 640]
+    await until_final(it); await asr.close()
+
+
+async def test_audio_outside_utterance_is_ignored():
+    tr = FakeTransport()
+    asr = make(tr); await asr.connect()
+    await asr.send_audio(FRAME * 10)
+    assert tr.sent == []
+    await asr.close()
+
+
+async def test_reconnect_replays_utterance():
+    first = FakeTransport(fail_send_after=1)
+    second = FakeTransport(on_end=[("final_part", "Hi."), ("done",)])
+    asr = GeminiLiveASR(Factory(first, second), backoff_s=0.01, finalize_timeout_s=0.5)
+    await asr.connect(); it = asr.events()
+    await asr.activity_start()
+    for _ in range(8):                                                  # 7680 B: 2 chunks, 2nd one fails
+        await asr.send_audio(FRAME)
+    await asr.activity_end()
+    evs = await until_final(it)
+    assert AsrEvent("status", "reconnecting") in evs and evs[-1] == AsrEvent("final", "Hi.")
+    assert second.started == 1 and sum(second.sent) == 7680 and second.ended >= 1
+    await asr.close()
+
+
+async def test_gives_up_after_retries():
+    first = FakeTransport(fail_send_after=0)
+    asr = GeminiLiveASR(Factory(first), max_retries=2, backoff_s=0.01)   # factory has nothing left
+    await asr.connect(); it = asr.events()
+    await asr.activity_start()
+    for _ in range(4):
+        await asr.send_audio(FRAME)
+    seen = [ev async for ev in it]
+    assert AsrEvent("status", "reconnecting") in seen and seen[-1] == AsrEvent("status", "error")
+
+
+async def test_long_session_is_renewed_between_utterances():
+    a, b = FakeTransport(), FakeTransport()
+    f = Factory(a, b)
+    asr = GeminiLiveASR(f, session_max_s=0.0, finalize_timeout_s=0.05)
+    await asr.connect()
+    await asr.activity_start()
+    assert f.calls == 2 and a.closed and b.started == 1
+    await asr.close()
+
+
+async def test_usage_is_recorded(tmp_path):
+    tracker = UsageTracker(tmp_path / "u.jsonl")
+    tr = FakeTransport(on_end=[("final_part", "Hi."), ("done",)])
+    asr = GeminiLiveASR(Factory(tr), model="m", tracker=tracker, finalize_timeout_s=0.5)
+    await asr.connect(); it = asr.events()
+    await asr.activity_start()
+    for _ in range(10):
+        await asr.send_audio(FRAME)
+    await asr.activity_end(); await until_final(it)
+    tot = tracker.totals()
+    assert tot["calls"] == 1 and tot["asr_audio_s"] == pytest.approx(0.3)
+    await asr.close()
+
+
+def test_map_message_ignores_model_output():
+    sc = SimpleNamespace(model_turn="It is 5 pm", interim_input_transcription=None, input_transcription=None,
+                         generation_complete=False, turn_complete=False)
+    assert map_message(SimpleNamespace(server_content=sc, usage_metadata=None)) == []
+    sc2 = SimpleNamespace(model_turn=None, interim_input_transcription=SimpleNamespace(text="hi"),
+                          input_transcription=SimpleNamespace(text="Hi."), generation_complete=True, turn_complete=False)
+    assert map_message(SimpleNamespace(server_content=sc2, usage_metadata=None)) == [
+        ("interim", "hi"), ("final_part", "Hi."), ("done",)]

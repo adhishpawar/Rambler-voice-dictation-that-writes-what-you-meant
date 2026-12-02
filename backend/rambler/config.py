@@ -7,9 +7,9 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     gemini_api_key: str = ""
-    live_model: str = ""
+    live_model: str = "gemini-3.5-transcribe-live"
     cleanup_model: str = ""
-    asr_backend: str = "whisper"
+    asr_backend: str = "gemini_live"
     whisper_url: str = "ws://127.0.0.1:8765"
 
     short_silence_ms: int = 300

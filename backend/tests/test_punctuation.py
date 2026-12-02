@@ -16,5 +16,12 @@ def test_ambiguous_left_for_llm():
     assert punctuation_pass("my notice period ends").text == "my notice period ends"
 
 
+def test_asr_line_breaks_are_kept_and_locked():
+    r = punctuation_pass("Hi Rahul,\nI will see you tomorrow.")
+    assert r.text == "Hi Rahul,\nI will see you tomorrow."
+    assert [r.text[s:e] for s, e in r.locked] == ["\n"]
+    assert punctuation_pass("one\n\ntwo").text == "one\n\ntwo"
+
+
 def test_comma_alone():
     assert punctuation_pass("comma").text == ","

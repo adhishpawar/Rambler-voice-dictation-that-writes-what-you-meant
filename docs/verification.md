@@ -32,6 +32,34 @@ Caveats: single run (LLM output can vary); one golden expectation was reworded a
   statement. Whisper usually punctuates, so this matters mainly for unpunctuated ASR output.
 - Fast path never capitalises names/days ("meet on saturday").
 
+## Gemini Live transcription (probed 2026-12-02 with `scripts/live_probe.py`, clips from `scripts/make_wavs.ps1`)
+
+Model `gemini-3.5-transcribe-live` (Gemini API, `api_version=v1beta`). Spec section 16 answers:
+
+1. **Manual activity control: yes.** `realtime_input_config.automatic_activity_detection.disabled=True`, then
+   `send_realtime_input(activity_start=ActivityStart())` / `activity_end=ActivityEnd()`.
+2. **Spoken punctuation: inconsistent.** "full stop" -> "." is usually done by Gemini; "comma" is sometimes "," and
+   sometimes the literal token `{comma}`; "new line" is sometimes a real `\n`, sometimes dropped from the final
+   (the interim still has it), and `{fullstop}` / `{full-stop}` tokens appear. Handled by `clean_transcript`
+   (brace tokens -> spoken words), `reconcile` (prefer the last interim when the final lost "new line" /
+   "new paragraph" / "colon") and a punctuation pass that keeps ASR-produced line breaks.
+3. **Limits:** ~10 minutes per connection; the adapter renews the connection between utterances after 9 minutes.
+4. **No model replies.** `response_modalities=["TEXT"]` + input transcription: no `model_turn` was ever produced.
+   No `turn_complete` arrives; the end marker is `input_transcription` + `generation_complete`.
+5. **Partials:** `interim_input_transcription` is the cumulative text of the utterance, roughly every 0.5 s.
+   Final `input_transcription` arrives ~250-550 ms after `activity_end`; `generation_complete` arrives with it or up
+   to ~300 ms later.
+6. **Modes:** use `VERBATIM`. `SMART` removes fillers and formats `\n` correctly, but it executes voice edits such as
+   "delete last word" inside Gemini's own buffer and returns nothing - it would fight the server-owned document.
+7. **Cost:** no usage metadata is returned for this model; cost is estimated from audio seconds
+   (`usage.jsonl`: `kind=asr`, `audio_s`, `estimated=true`). Pricing: https://ai.google.dev/gemini-api/docs/pricing
+
+### End-to-end latency (real Gemini ASR + cleanup, synthetic TTS clips, `scripts/e2e_wav.py --trace`)
+- Content: raw text visible ~0.45-0.55 s after speech ends, cleaned text ~1.3 s.
+- Standalone command ("new line"): applied ~0.9 s after speech ends (300 ms endpoint silence + ~300-600 ms Gemini
+  final). **The 400 ms command target is not met with Gemini finals**; it would need speculative execution on the
+  interim text, which risks acting on a truncated partial ("undo" vs "undo my mistake").
+
 ## Not yet verified
-- Whisper service with the real faster-whisper model (not downloaded/run yet).
-- Real microphone audio end-to-end, and the 400 ms command-latency target (Task 14).
+- Whisper service with the real faster-whisper model (not downloaded/run yet; Gemini Live is now the default ASR).
+- Real microphone audio end-to-end (only synthetic Windows-TTS clips so far, which are cleaner than real speech).
