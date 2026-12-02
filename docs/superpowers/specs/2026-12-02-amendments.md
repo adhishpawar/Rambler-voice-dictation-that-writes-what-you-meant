@@ -16,5 +16,9 @@ These override the original spec/plan where they conflict.
    With the Whisper adapter the endpointer matches commands on the latest partial, so the final decode is the only
    remaining wait.
 5. **Hold-for-command** also bound to a keyboard key (hold `Space` outside text fields / `Ctrl`).
-6. **VAD** uses Silero ONNX via `onnxruntime` (no torch).
+6. **VAD** was planned as Silero ONNX via `onnxruntime` (no torch). **Not implemented:** the project ships `EnergyVAD`
+   (an RMS threshold) behind the same `VAD` interface; Silero can be dropped in later.
+8. **ASR default is Gemini Live** (`gemini-3.5-transcribe-live`), decided later by Adhish ("use Gemini"); the Whisper
+   service stays as an optional backend (`ASR_BACKEND=whisper`) and has only been tested with a fake transcriber.
+9. **No "hold for command" button** (removed by Adhish); the server-side command mode still exists but nothing sets it.
 7. Fix: Task 9 test helper must call `feed` per frame.
