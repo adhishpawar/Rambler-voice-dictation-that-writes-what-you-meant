@@ -4,7 +4,7 @@ import type { ClientMsg, DocMsg, ServerMsg, StatusValue } from "./protocol";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const docEl = $("doc"), partialEl = $("partial");
-const dictateBtn = $<HTMLButtonElement>("dictate"), commandBtn = $<HTMLButtonElement>("command");
+const dictateBtn = $<HTMLButtonElement>("dictate");
 const undoBtn = $<HTMLButtonElement>("undo"), copyBtn = $<HTMLButtonElement>("copy");
 const dot = $("dot"), statusLabel = $("status-label"), toast = $("toast");
 
@@ -123,24 +123,5 @@ copyBtn.onclick = async () => {
   await navigator.clipboard.writeText(docText);
   showToast("Copied");
 };
-
-function setCommandMode(on: boolean) {
-  commandBtn.classList.toggle("holding", on);
-  send({ type: "command_mode", on });
-}
-commandBtn.addEventListener("pointerdown", (e) => { commandBtn.setPointerCapture(e.pointerId); setCommandMode(true); });
-commandBtn.addEventListener("pointerup", () => setCommandMode(false));
-commandBtn.addEventListener("pointercancel", () => setCommandMode(false));
-
-// Hold Space (outside buttons) as a keyboard alternative.
-let spaceHeld = false;
-window.addEventListener("keydown", (e) => {
-  if (e.code === "Space" && !e.repeat && !(e.target instanceof HTMLButtonElement)) {
-    e.preventDefault(); spaceHeld = true; setCommandMode(true);
-  }
-});
-window.addEventListener("keyup", (e) => {
-  if (e.code === "Space" && spaceHeld) { spaceHeld = false; setCommandMode(false); }
-});
 
 connect();
