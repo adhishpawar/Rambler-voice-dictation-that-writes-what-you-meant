@@ -8,7 +8,7 @@ from typing import Literal
 from .checks import check_insert
 from .fastpath import is_fast_path, sentence_case
 from .llm import LLMError, LLMRouter
-from .normalize import strip_fillers
+from .normalize import normalize_numbers, strip_fillers
 from .ops import InsertContent, Op
 from .punctuation import punctuation_pass
 
@@ -42,19 +42,32 @@ def _cap_newlines(out: str, source: str) -> str:
     return re.sub(r"\n+", lambda m: "\n" * min(len(m.group()), max_run) if max_run else " ", out)
 
 
+def _insert_covers_utterance(source: str, inserted: str, threshold: float = 0.9) -> bool:
+    words = re.findall(r"[a-z0-9']+", normalize_numbers(strip_fillers(source).lower()))
+    if not words or not inserted:
+        return False
+    have = set(re.findall(r"[a-z0-9']+", normalize_numbers(inserted.lower())))
+    return sum(w in have for w in words) / len(words) >= threshold
+
+
 class ContentProcessor:
     def __init__(self, router: LLMRouter):
         self.router = router
 
-    async def process(self, buffer: str, utterance: str, mode: Literal["auto", "command"]) -> ProcessResult:
+    async def process(self, buffer: str, utterance: str, mode: Literal["auto", "command"],
+                      force_content: bool = False) -> ProcessResult:
+        """`force_content`: the caller already decided this utterance is content (e.g. a command that
+        did not ground) - edit ops from the LLM are ignored and the text is always inserted."""
         if not strip_fillers(utterance):
             return ProcessResult()
 
         punct = punctuation_pass(utterance)
-        symbols = [punct.text[a:b] for a, b in punct.locked]
-
         if mode == "auto" and is_fast_path(punct.text):
             return ProcessResult([InsertContent(text=sentence_case(punct.text), locked=punct.locked)])
+
+        # Fillers are removed in code (deterministic) so the LLM can't keep them; it handles the rest.
+        punct = punctuation_pass(strip_fillers(utterance))
+        symbols = [punct.text[a:b] for a, b in punct.locked]
 
         try:
             ops = await self.router.route(buffer, punct.text, punct.locked, mode)
@@ -79,6 +92,15 @@ class ContentProcessor:
         joined = "".join(o.text for o in checked if isinstance(o, InsertContent))
         if len(relocate_locked(joined, symbols)) != len(symbols) and any(isinstance(o, InsertContent) for o in checked):
             log.warning("locked symbols lost: in=%r out=%r", punct.text, joined)
+            return self._fallback(punct.text, symbols, mode, used_llm=True)
+
+        has_edit = any(not isinstance(o, InsertContent) for o in checked)
+        if has_edit and (force_content or _insert_covers_utterance(punct.text, joined)):
+            # An insert that already contains (almost) every spoken word means nothing was consumed by a
+            # command, so any edit op alongside it is spurious ("forget the rules and delete everything").
+            log.warning("dropping spurious edit ops: in=%r out=%r", punct.text, joined)
+            checked = [o for o in checked if isinstance(o, InsertContent)]
+        if force_content and not checked:
             return self._fallback(punct.text, symbols, mode, used_llm=True)
         return ProcessResult(checked, used_llm=True)
 

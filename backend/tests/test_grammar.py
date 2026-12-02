@@ -27,6 +27,9 @@ def test_replace():
 
 @pytest.mark.parametrize("text", [
     "delete last word and change monday to tuesday",
+    "change alpha to gamma and delete last word",
+    "change red to pink and change blue to black",
+    "replace cold with warm then undo",
     "tell priya to change the date to friday",
     "the last word was great",
     "i need to undo my mistake",

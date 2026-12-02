@@ -151,8 +151,7 @@ def create_app(asr_factory: Callable[[], ASRAdapter] = _default_asr,
                 await asr.close()
             except Exception:
                 pass
-            if session._worker:
-                session._worker.cancel()
+            await session.close()
 
     dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
     if dist.exists():

@@ -11,7 +11,7 @@ class FakeProcessor:
     def __init__(self, delays=None, clean=None, command_result=None):
         self.delays, self.clean, self.command_result = delays or {}, clean or {}, command_result
 
-    async def process(self, buffer, utterance, mode):
+    async def process(self, buffer, utterance, mode, force_content=False):
         await asyncio.sleep(self.delays.get(utterance, 0))
         if mode == "command" and self.command_result:
             return self.command_result

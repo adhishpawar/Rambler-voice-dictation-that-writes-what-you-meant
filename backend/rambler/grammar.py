@@ -25,6 +25,10 @@ _TABLE: list[tuple[re.Pattern, object]] = [
 ]
 
 
+# "change X to Y and delete last word": a second command inside the match means a chain -> LLM tier
+_CHAIN = re.compile(r"\b(?:and|then)\b (?:please )?(?:delete|remove|erase|change|replace|undo|scratch|new (?:line|paragraph))\b")
+
+
 def match_command(text: str) -> list[Op] | None:
     """Whole-utterance, anchored match. None means: not a canonical command."""
     s = normalize_command_text(text)
@@ -32,5 +36,8 @@ def match_command(text: str) -> list[Op] | None:
     for pattern, build in _TABLE:
         m = pattern.fullmatch(s)
         if m:
-            return build(m)  # type: ignore[operator]
+            ops = build(m)  # type: ignore[operator]
+            if isinstance(ops[0], Replace) and _CHAIN.search(s):
+                return None
+            return ops
     return None

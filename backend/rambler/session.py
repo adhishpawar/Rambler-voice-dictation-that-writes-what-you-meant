@@ -70,6 +70,15 @@ class Session:
     async def drain(self) -> None:
         await self._queue.join()
 
+    async def close(self) -> None:
+        """Stop the worker (and any in-flight cleanups). Safe to call more than once."""
+        if self._worker and not self._worker.done():
+            self._worker.cancel()
+            try:
+                await self._worker
+            except asyncio.CancelledError:
+                pass
+
     # ---- worker ---------------------------------------------------------
     async def _enqueue(self, item: _Item) -> None:
         if self._outstanding == 0:
@@ -142,7 +151,7 @@ class Session:
                     await self._notice(f"couldn't find '{op.anchor}'"); return None
                 if from_content:                 # LLM-proposed edit that does not ground: ignore
                     return None
-                res = await self.processor.process(self.doc.displayed_text(), raw, "auto")
+                res = await self.processor.process(self.doc.displayed_text(), raw, "auto", force_content=True)
                 for o in res.ops:                # treated as content: only insertions are honoured
                     if isinstance(o, InsertContent):
                         self.doc.apply(o)
