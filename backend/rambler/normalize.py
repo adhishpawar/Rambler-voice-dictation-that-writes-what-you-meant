@@ -19,6 +19,13 @@ def normalize_command_text(s: str) -> str:
     return s.strip(" .,!?")
 
 
+def strip_fillers(s: str) -> str:
+    """Remove filler words, keeping case and other punctuation."""
+    s = _FILLER_RE.sub(" ", s)
+    s = re.sub(r"\s+([,.!?])", r"\1", s)
+    return re.sub(r"[ \t]+", " ", s).strip()
+
+
 def normalize_numbers(s: str) -> str:
     s = _COMPOUND.sub(lambda m: str(_TENS[m.group(1).lower()] + _ONES[m.group(2).lower()]), s)
 

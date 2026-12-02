@@ -12,7 +12,7 @@ dev = ["pytest", "pytest-asyncio", "httpx"]
 whisper = ["faster-whisper"]   # separate ASR service (see asr_service/)
 
 [tool.pytest.ini_options]
-pythonpath = ["backend"]
+pythonpath = ["backend", "backend/tests"]
 testpaths = ["backend/tests"]
 asyncio_mode = "auto"
 markers = ["live: needs real API key / model"]
