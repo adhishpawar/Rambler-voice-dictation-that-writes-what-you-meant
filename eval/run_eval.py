@@ -111,7 +111,7 @@ async def arun_eval(path: Path = GOLDEN, fake: bool = False, category: str | Non
         from rambler.llm import GeminiClient
         from rambler.usage import UsageTracker
         s = get_settings()
-        tracker = UsageTracker(ROOT / "usage.jsonl", s.price_in_per_m, s.price_out_per_m)
+        tracker = UsageTracker(ROOT / "usage.jsonl")
         before = tracker.totals()
         inner = GeminiClient(s.gemini_api_key, s.cleanup_model, tracker)
     client = CountingClient(inner)

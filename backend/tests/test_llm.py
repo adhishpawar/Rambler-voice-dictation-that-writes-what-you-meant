@@ -34,8 +34,20 @@ async def test_router_timeout_raises():
 
 
 def test_usage_tracker(tmp_path):
-    t = UsageTracker(tmp_path / "u.jsonl", price_in_per_m=1.0, price_out_per_m=2.0)
+    t = UsageTracker(tmp_path / "u.jsonl", {"m": {"in": 1.0, "out": 2.0}})
     t.record("m", 1000, 500); t.record("m", 0, 0, ok=False)
     tot = t.totals()
     assert tot["calls"] == 2 and tot["in"] == 1000 and tot["failures"] == 1
     assert tot["usd"] == pytest.approx(0.002)
+
+
+def test_usage_prices_per_model_and_reprices_history(tmp_path):
+    p = tmp_path / "u.jsonl"
+    UsageTracker(p, {"x": {"in": 0.0, "out": 0.0}}).record("x", 1_000_000, 1_000_000)   # logged when free
+    t = UsageTracker(p, {"x": {"in": 1.0, "out": 2.0}})                                  # now priced
+    t.record("gemini-3.5-flash-lite", 1_000_000, 1_000_000)                              # built-in default price
+    t.record("mystery-model", 5, 5)
+    tot = t.totals()
+    assert tot["by_model"]["x"]["usd"] == pytest.approx(3.0)
+    assert tot["by_model"]["gemini-3.5-flash-lite"]["usd"] == pytest.approx(2.80)
+    assert tot["unpriced_models"] == ["mystery-model"] and tot["usd"] == pytest.approx(5.8)

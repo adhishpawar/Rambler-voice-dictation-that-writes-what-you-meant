@@ -21,7 +21,8 @@ from .usage import UsageTracker
 
 log = logging.getLogger("rambler.asr.gemini")
 BYTES_PER_SEC = 16000 * 2
-AUDIO_TOKENS_PER_SEC = 32                      # Gemini audio input rate, used for cost estimates only
+AUDIO_TOKENS_PER_SEC = 25                      # per the pricing page; used for cost estimates only
+TEXT_TOKENS_PER_MIN = 175                      # ditto, for the transcript output
 
 # Spoken formatting words Gemini's final transcript may silently drop, and the symbol that would excuse it.
 _DROPPABLE = {"new paragraph": "\n", "new line": "\n", "colon": ":"}
@@ -221,7 +222,7 @@ class GeminiLiveASR:
         if not self.tracker:
             return
         secs = len(self._utt_audio) / BYTES_PER_SEC
-        tin, tout = self._usage or (int(secs * AUDIO_TOKENS_PER_SEC), max(1, len(text) // 4))
+        tin, tout = self._usage or (round(secs * AUDIO_TOKENS_PER_SEC), max(1, round(secs / 60 * TEXT_TOKENS_PER_MIN)))
         self.tracker.record(self.model, tin, tout, time.monotonic() - self._t_end, True, kind="asr",
                             audio_s=round(secs, 2), estimated=self._usage is None)
 

@@ -19,9 +19,8 @@ class Settings(BaseSettings):
     fuzzy_threshold: int = 85
     similarity_threshold: float = 0.6
 
-    # cost / usage tracking (USD per 1M tokens; set from current Gemini pricing)
-    price_in_per_m: float = 0.0
-    price_out_per_m: float = 0.0
+    # cost tracking: per-model price table lives in usage.DEFAULT_PRICES; extend via JSON here
+    prices_json: str = ""
     usage_log: str = "usage.jsonl"
 
 

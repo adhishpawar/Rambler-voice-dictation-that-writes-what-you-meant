@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import json
 import logging
 from collections.abc import Callable
 from pathlib import Path
@@ -47,7 +48,7 @@ def create_app(asr_factory: Callable[[], ASRAdapter] | None = None,
                vad_factory: Callable[[], VAD] = EnergyVAD,
                tracker: UsageTracker | None = None) -> FastAPI:
     s = get_settings()
-    tracker = tracker or UsageTracker(s.usage_log, s.price_in_per_m, s.price_out_per_m)
+    tracker = tracker or UsageTracker(s.usage_log, json.loads(s.prices_json) if s.prices_json else None)
     asr_factory = asr_factory or _make_default_asr(tracker)
     processor_factory = processor_factory or _make_default_processor(tracker)
     app = FastAPI(title="Rambler")
@@ -149,7 +150,6 @@ def create_app(asr_factory: Callable[[], ASRAdapter] | None = None,
                 if m.get("bytes") is not None:
                     await on_audio(m["bytes"])
                 elif m.get("text") is not None:
-                    import json
                     await on_control(json.loads(m["text"]))
         except WebSocketDisconnect:
             pass

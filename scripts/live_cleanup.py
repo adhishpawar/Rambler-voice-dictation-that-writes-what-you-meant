@@ -30,7 +30,7 @@ CASES = [  # (buffer, utterance, expected substring / note)
 
 async def run(model: str) -> None:
     s = get_settings()
-    tracker = UsageTracker("usage.jsonl", s.price_in_per_m, s.price_out_per_m)
+    tracker = UsageTracker("usage.jsonl")
     proc = ContentProcessor(LLMRouter(GeminiClient(s.gemini_api_key, model, tracker), timeout_s=10))
     lat = []
     print(f"\n=== {model}")
