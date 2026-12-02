@@ -189,7 +189,7 @@ Sample things to say: *"um hi Rahul comma new line I'm running late"*, *"saturda
 | Unit | pure logic: text operations, normalisation, grammar, punctuation, fast path, grounder, checks, document and undo | test-first, many small cases |
 | Component | session ordering, processor, LLM router, endpointer, Gemini adapter | fakes for the LLM (`FakeClient`), the Live transport, the ASR and the VAD, so failures (timeouts, bad JSON, disconnects) can be forced |
 | Integration | WebSocket server end to end; Whisper client against a real local WebSocket server | FastAPI `TestClient`; real sockets with a fake transcriber, including a server that drops the connection |
-| Golden-set evaluation | 115 `(utterances) -> expected document` cases in 10 categories, covering 10 of the 15 hard cases in the spec | `eval/run_eval.py` offline (`--fake`) and against the real model |
+| Golden-set evaluation | 115 `(utterances) -> expected document` cases in 10 categories, covering 13 of the 15 hard cases in the spec (all but 6 and 11) | `eval/run_eval.py` offline (`--fake`) and against the real model |
 | Live probes | how Gemini Live really behaves | `scripts/live_probe.py` with synthetic speech |
 | End to end | real server + real Gemini speech + real Gemini cleanup, driven by WAV clips | `scripts/e2e_wav.py` |
 | UI | rendering of every message type | scripted stub server and the browser pane (manual) |
