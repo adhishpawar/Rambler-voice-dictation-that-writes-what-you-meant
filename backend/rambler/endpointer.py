@@ -1,0 +1,47 @@
+from __future__ import annotations
+
+from typing import Literal
+
+from .grammar import match_command
+
+EndpointEvent = Literal["start", "end", "drop"]
+
+
+class Endpointer:
+    """Turns per-frame speech/non-speech flags into utterance boundaries.
+
+    Silence needed to close an utterance is `short_ms` when the latest partial transcript already
+    is a canonical command (so commands feel instant), otherwise `long_ms` (tolerates thinking pauses).
+    Utterances with less than `min_speech_ms` of speech are reported as "drop" (noise)."""
+
+    def __init__(self, short_ms: int, long_ms: int, min_speech_ms: int):
+        self.short_ms, self.long_ms, self.min_speech_ms = short_ms, long_ms, min_speech_ms
+        self._speaking = False
+        self._speech_ms = 0
+        self._silence_ms = 0
+        self._partial_is_command = False
+
+    @property
+    def speaking(self) -> bool:
+        return self._speaking
+
+    def update_partial(self, text: str) -> None:
+        self._partial_is_command = bool(text) and match_command(text) is not None
+
+    def feed(self, is_speech: bool, frame_ms: int) -> EndpointEvent | None:
+        if not self._speaking:
+            if not is_speech:
+                return None
+            self._speaking, self._speech_ms, self._silence_ms = True, frame_ms, 0
+            self._partial_is_command = False
+            return "start"
+        if is_speech:
+            self._speech_ms += frame_ms
+            self._silence_ms = 0
+            return None
+        self._silence_ms += frame_ms
+        limit = self.short_ms if self._partial_is_command else self.long_ms
+        if self._silence_ms >= limit:
+            self._speaking = False
+            return "end" if self._speech_ms >= self.min_speech_ms else "drop"
+        return None

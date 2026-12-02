@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -35,6 +36,12 @@ def relocate_locked(text: str, symbols: list[str]) -> list[tuple[int, int]]:
     return spans
 
 
+def _cap_newlines(out: str, source: str) -> str:
+    """The LLM may invent extra line breaks; never exceed the longest break the user spoke."""
+    max_run = max((len(m.group()) for m in re.finditer(r"\n+", source)), default=0)
+    return re.sub(r"\n+", lambda m: "\n" * min(len(m.group()), max_run) if max_run else " ", out)
+
+
 class ContentProcessor:
     def __init__(self, router: LLMRouter):
         self.router = router
@@ -62,11 +69,17 @@ class ContentProcessor:
         checked: list[Op] = []
         for op in ops:
             if isinstance(op, InsertContent):
-                if not check_insert(punct.text, op.text, symbols):
+                text = _cap_newlines(op.text, punct.text).lstrip(" ")
+                # locked symbols are verified across all inserts together (below); the rest per insert
+                if not check_insert(punct.text, text, []):
                     log.warning("faithfulness check failed: in=%r out=%r", punct.text, op.text)
                     return self._fallback(punct.text, symbols, mode, used_llm=True)
-                op = InsertContent(text=op.text, locked=relocate_locked(op.text, symbols))
+                op = InsertContent(text=text, locked=relocate_locked(text, symbols))
             checked.append(op)
+        joined = "".join(o.text for o in checked if isinstance(o, InsertContent))
+        if len(relocate_locked(joined, symbols)) != len(symbols) and any(isinstance(o, InsertContent) for o in checked):
+            log.warning("locked symbols lost: in=%r out=%r", punct.text, joined)
+            return self._fallback(punct.text, symbols, mode, used_llm=True)
         return ProcessResult(checked, used_llm=True)
 
     def _fallback(self, text: str, symbols: list[str], mode: str, used_llm: bool) -> ProcessResult:

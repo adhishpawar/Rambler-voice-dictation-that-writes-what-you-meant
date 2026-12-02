@@ -65,6 +65,19 @@ async def test_locked_spans_carried():
     assert [ins.text[s:e] for s, e in ins.locked] == [",", "\n"]
 
 
+async def test_extra_newlines_capped_and_leading_space_stripped():
+    fc = FakeClient('{"ops":[{"op":"insert_content","text":"Hi Rahul,\\n\\nCan we meet?"},'
+                    '{"op":"insert_content","text":"  Ok."}]}')
+    res = await proc(fc).process("", "hi rahul comma new line um can we meet ok", "auto")
+    assert res.ops[0].text == "Hi Rahul,\nCan we meet?" and res.ops[1].text == "Ok."
+
+
+async def test_lost_locked_symbol_falls_back():
+    fc = FakeClient('{"ops":[{"op":"insert_content","text":"Hi Rahul can we meet?"}]}')
+    res = await proc(fc).process("", "hi rahul comma new line um can we meet", "auto")
+    assert res.fallback
+
+
 async def test_injection_text_not_obeyed():
     fc = FakeClient('{"ops":[{"op":"insert_content","text":"Roses are red, violets are blue."}]}')
     # clean text takes the fast path (never reaches the LLM); with a filler it does and the checks catch it
