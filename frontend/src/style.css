@@ -1,0 +1,52 @@
+:root {
+  --bg: #f6f5f1; --card: #ffffff; --ink: #1f2328; --muted: #8a8f98; --line: #e3e1da;
+  --accent: #2f6f5e; --accent-ink: #fff; --hl: #ffe58a; --danger: #b3412f;
+  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #17181a; --card: #202225; --ink: #e8e8e6; --muted: #7d828a; --line: #33363b; --hl: #6b5b1c; --accent: #4aa58d; --accent-ink: #0d1512; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); min-height: 100vh; display: grid; place-items: start center; }
+.app { width: min(720px, 94vw); margin: 6vh 0; display: grid; gap: 14px; }
+header { display: flex; align-items: baseline; justify-content: space-between; }
+h1 { margin: 0; font-size: 20px; font-weight: 650; letter-spacing: -0.01em; }
+.status { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+.dot.listening { background: #3aa86a; }
+.dot.processing { background: #d9a21b; }
+.dot.reconnecting { background: #d9a21b; animation: pulse 1s infinite; }
+.dot.error { background: var(--danger); }
+@keyframes pulse { 50% { opacity: .3; } }
+
+.editor {
+  min-height: 260px; padding: 20px 22px; background: var(--card); border: 1px solid var(--line);
+  border-radius: 12px; font-size: 18px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere;
+  user-select: text; cursor: default;
+}
+.partial { color: var(--muted); font-style: italic; }
+.placeholder { color: var(--muted); }
+.placeholder.hidden { display: none; }
+.hl { animation: hl-fade 1.2s ease-out forwards; border-radius: 3px; }
+@keyframes hl-fade { from { background: var(--hl); } to { background: transparent; } }
+#doc.swap { animation: swap .15s ease-out; }
+@keyframes swap { from { opacity: .45; } to { opacity: 1; } }
+
+.bar { display: flex; flex-wrap: wrap; gap: 10px; }
+button {
+  font: inherit; font-size: 14px; padding: 9px 14px; border-radius: 9px; cursor: pointer;
+  border: 1px solid var(--line); background: var(--card); color: var(--ink);
+}
+button:hover:not(:disabled) { border-color: var(--muted); }
+button:disabled { opacity: .45; cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+button.primary.on { background: var(--danger); border-color: var(--danger); color: #fff; }
+button.holding { background: var(--ink); color: var(--bg); }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+.toast {
+  position: fixed; bottom: 28px; left: 50%; transform: translate(-50%, 20px); opacity: 0; pointer-events: none;
+  background: var(--ink); color: var(--bg); padding: 9px 16px; border-radius: 9px; font-size: 14px;
+  transition: opacity .2s, transform .2s;
+}
+.toast.show { opacity: 1; transform: translate(-50%, 0); }
