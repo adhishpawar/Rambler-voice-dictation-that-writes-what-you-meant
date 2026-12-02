@@ -115,8 +115,10 @@ def create_app(asr_factory: Callable[[], ASRAdapter] = _default_asr,
                 try:
                     await asr.connect()
                 except Exception as e:
-                    log.exception("ASR connect failed")
-                    await send({"type": "status", "value": "error", "detail": f"ASR unavailable: {e}"})
+                    log.warning("ASR connect failed: %s", e)
+                    detail = ("speech service not running - start it with: python -m asr_service.server"
+                              if isinstance(e, OSError) else f"speech service unavailable ({e})")
+                    await send({"type": "status", "value": "error", "detail": detail})
                     return
                 pump = asyncio.create_task(pump_events())
                 state["listening"] = True
