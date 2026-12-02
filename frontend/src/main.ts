@@ -3,7 +3,7 @@ import workletUrl from "./audio-worklet.js?url";
 import type { ClientMsg, DocMsg, ServerMsg, StatusValue } from "./protocol";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-const docEl = $("doc"), partialEl = $("partial"), placeholder = $("placeholder");
+const docEl = $("doc"), partialEl = $("partial");
 const dictateBtn = $<HTMLButtonElement>("dictate"), commandBtn = $<HTMLButtonElement>("command");
 const undoBtn = $<HTMLButtonElement>("undo"), copyBtn = $<HTMLButtonElement>("copy");
 const dot = $("dot"), statusLabel = $("status-label"), toast = $("toast");
@@ -34,7 +34,7 @@ function connect() {
 
 function handle(m: ServerMsg) {
   switch (m.type) {
-    case "partial": partialEl.textContent = " " + m.text; updatePlaceholder(); break;
+    case "partial": partialEl.textContent = " " + m.text; break;
     case "doc": renderDoc(m); break;
     case "status": setStatus(m.value, m.detail); break;
     case "notice": showToast(m.text); break;
@@ -62,11 +62,6 @@ function renderDoc(m: DocMsg) {
   partialEl.textContent = "";
   undoBtn.disabled = m.undo_label === null;
   undoBtn.title = m.undo_label ?? "";
-  updatePlaceholder();
-}
-
-function updatePlaceholder() {
-  placeholder.classList.toggle("hidden", docText.length > 0 || !!partialEl.textContent);
 }
 
 function setStatus(v: StatusValue | "offline", detail = "") {
