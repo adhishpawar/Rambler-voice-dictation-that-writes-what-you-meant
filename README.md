@@ -38,9 +38,6 @@ keyboard), no typing during a dictation session, no rewrite commands ("make it s
 **Anti-goals (a failure even if it "works"):** silently changing your meaning; treating dictated text as a command;
 answering a dictated question instead of writing it down; laggy or unpredictable commands.
 
-Design docs: [`docs/superpowers/specs/`](docs/superpowers/specs/) (design + amendments) and
-[`docs/superpowers/plans/`](docs/superpowers/plans/) (implementation plan).
-
 ---
 
 ## 2. How the system works
@@ -105,7 +102,6 @@ asr_service/         optional local Whisper speech service (separate process) + 
 frontend/            Vite + TypeScript editor (AudioWorklet mic capture)
 eval/                golden set (115 cases) and run_eval.py
 scripts/             live probes, end-to-end WAV runner, usage report, TTS clip generator
-docs/                design docs, verification notes, diagram generator scripts
 ```
 
 ---
@@ -131,7 +127,6 @@ docs/                design docs, verification notes, diagram generator scripts
 | numpy | audio level (VAD), Whisper audio conversion |
 | websockets | Whisper service client/server, end-to-end test client |
 | pytest, pytest-asyncio, httpx | test suite |
-| matplotlib *(optional)* | rebuild the diagrams |
 | faster-whisper *(optional)* | local speech service; `small.en` model (~500 MB) downloads on first use, **never downloaded here** |
 
 ### Frontend (`frontend/package.json`)
@@ -226,7 +221,7 @@ Progress across runs, and what each run exposed:
 | 5 | **100%** | **100%** | fillers are now stripped in code before the model sees the text |
 
 ### 5.4 Live behaviour measurements
-Gemini Live findings (details in [`docs/verification.md`](docs/verification.md)): manual activity detection works; no model
+Gemini Live findings: manual activity detection works; no model
 replies are generated; interim text is cumulative; the final arrives 250-550 ms after the end signal; spoken
 punctuation handling is inconsistent, which the adapter compensates for.
 
@@ -300,7 +295,6 @@ Bugs found by testing and fixed (all with regression tests):
 - **The golden set is small (115 cases) and partly tuned to the model's output**; one expectation was reworded after a
   run. Treat 100% as "no known regressions". Hard cases 6 (command after a reformatted sentence) and 11 (long pause
   mid-sentence) are not in the set. Results can vary between runs.
-- **Formal latency report** (`docs/latency.md`, plan task 14) was not written; latency numbers come from ad hoc runs.
 - **Billing tier** of the API key was not checked; dollar figures are list prices.
 
 ### By design (v1 non-goals)

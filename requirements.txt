@@ -15,5 +15,4 @@ pytest-asyncio
 httpx
 
 # Optional
-matplotlib        # rebuild docs/diagrams/*.png
 faster-whisper    # local speech-to-text service (asr_service/), model downloaded on first use

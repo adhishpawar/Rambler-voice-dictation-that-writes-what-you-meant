@@ -7,4 +7,4 @@ frontend/dist/
 usage.jsonl
 eval/last_run.json
 scripts/wavs/
-docs/diagrams/*.png
+docs/

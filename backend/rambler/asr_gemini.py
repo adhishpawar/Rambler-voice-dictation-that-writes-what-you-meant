@@ -1,6 +1,6 @@
 """ASRAdapter backed by the Gemini Live transcription model (`gemini-3.5-transcribe-live`).
 
-Behaviour verified with scripts/live_probe.py (see docs/verification.md):
+Behaviour verified with scripts/live_probe.py:
   * manual activity detection works (activity_start / activity_end), no model replies are generated;
   * `interim_input_transcription` is the cumulative text of the current utterance;
   * `input_transcription` (final) + `generation_complete` arrive ~300-550 ms after activity_end;
