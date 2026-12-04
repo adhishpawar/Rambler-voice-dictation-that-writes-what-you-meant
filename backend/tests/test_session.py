@@ -120,3 +120,103 @@ async def test_replace_sends_highlight():
     d = [m for m in sent if m["type"] == "doc"][-1]
     assert d["text"] == "Meet sunday." and d["highlight"] == {"start": 5, "end": 11}
     assert d["undo_label"].startswith("Changed")
+
+
+# ---- activity reporting (per-run usage) -------------------------------------------------------
+def run_for(tmp_path):
+    from rambler.runs import Run
+    from rambler.usage import UsageTracker
+    return Run(UsageTracker(tmp_path / "u.jsonl"))
+
+
+def activities(sent):
+    return [m for m in sent if m["type"] == "activity"]
+
+
+async def say(s, run, text):
+    await s.on_final(text, run.new_utterance())
+    await s.drain()
+
+
+async def test_grammar_command_reports_activity(tmp_path):
+    s, sent = make_session(); run = run_for(tmp_path)
+    await say(s, run, "hello there")
+    await say(s, run, "delete last word")
+    a = activities(sent)[-1]
+    assert (a["kind"], a["path"], a["commands"]) == ("command", "grammar", ["delete_last_word"])
+    assert a["action"].startswith("Deleted") and a["said"] == "delete last word"
+    assert [m for m in sent if m["type"] == "usage"][-1]["counts"]["commands"] == 1
+
+
+async def test_undo_command_names_what_was_undone(tmp_path):
+    s, sent = make_session(); run = run_for(tmp_path)
+    await say(s, run, "hello"); await say(s, run, "undo")
+    assert activities(sent)[-1]["action"] == "Undid: Inserted text"
+
+
+async def test_filler_only_is_reported_ignored(tmp_path):
+    s, sent = make_session(); run = run_for(tmp_path)
+    await say(s, run, "um uh")
+    run.request_stop()
+    assert activities(sent)[-1]["path"] == "ignored" and run.state == "stopped"
+
+
+async def test_empty_document_command_reports_the_notice(tmp_path):
+    s, sent = make_session(); run = run_for(tmp_path)
+    await say(s, run, "delete last word")
+    assert activities(sent)[-1]["action"] == "nothing to edit"
+
+
+async def test_ungrounded_change_is_reported_as_content(tmp_path):
+    s, sent = make_session(); run = run_for(tmp_path)
+    await say(s, run, "hello"); await say(s, run, "change the date to friday")
+    a = activities(sent)[-1]
+    assert a["kind"] == "content" and a["commands"] == [] and "written as text" in a["action"]
+
+
+async def test_content_paths_are_labelled(tmp_path):
+    from rambler.ops import DeleteLastWord
+    results = {"fast one": ProcessResult([InsertContent(text="Fast one.")]),
+               "llm one": ProcessResult([InsertContent(text="Llm one.")], used_llm=True),
+               "bad one": ProcessResult([InsertContent(text="Bad one.")], used_llm=True, fallback=True),
+               "mixed": ProcessResult([DeleteLastWord()], used_llm=True)}
+
+    class P:
+        async def process(self, buffer, utterance, mode, force_content=False):
+            return results[utterance]
+
+    sent = []
+
+    async def send(m):
+        sent.append(m)
+
+    s = Session(P(), send); run = run_for(tmp_path)
+    for u in results:
+        await say(s, run, u)
+    got = [(a["kind"], a["path"]) for a in activities(sent)]
+    assert got == [("content", "fast"), ("content", "llm"), ("content", "fallback"), ("command", "llm")]
+    assert activities(sent)[-1]["commands"] == ["delete_last_word"]
+
+
+async def test_llm_cost_is_attributed_to_the_utterance(tmp_path):
+    run = run_for(tmp_path)
+
+    class P:
+        async def process(self, buffer, utterance, mode, force_content=False):
+            run.tracker.record("gemini-3.5-flash-lite", 400, 30)
+            return ProcessResult([InsertContent(text="Hi.")], used_llm=True)
+
+    sent = []
+
+    async def send(m):
+        sent.append(m)
+
+    s = Session(P(), send)
+    await say(s, run, "um hi")
+    assert activities(sent)[-1]["tokens_in"] == 400 and run.snapshot()["total"]["tokens_out"] == 30
+
+
+async def test_no_activity_without_a_run():
+    s, sent = make_session()
+    await s.on_final("hello"); await s.drain()
+    assert not activities(sent)

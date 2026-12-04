@@ -4,6 +4,7 @@ import asyncio
 import collections
 import json
 import logging
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -14,8 +15,9 @@ from .asr_base import ASRAdapter
 from .config import get_settings
 from .endpointer import Endpointer
 from .processor import ContentProcessor
+from .runs import Run, Utterance
 from .session import Session
-from .usage import UsageTracker
+from .usage import UsageTracker, current_utterance
 from .vad import VAD, EnergyVAD
 
 log = logging.getLogger("rambler.server")
@@ -70,39 +72,61 @@ def create_app(asr_factory: Callable[[], ASRAdapter] | None = None,
         asr, vad = asr_factory(), vad_factory()
         ep = Endpointer(s.short_silence_ms, s.long_silence_ms, s.min_speech_ms)
         preroll: collections.deque[bytes] = collections.deque(maxlen=PREROLL_FRAMES)
-        modes: collections.deque[bool] = collections.deque()      # command-mode flag per utterance
-        state = {"listening": False, "command_mode": False, "drops": 0}
+        utts: collections.deque[Utterance] = collections.deque()  # awaiting their final transcript
+        run: Run | None = None
+        state = {"listening": False, "command_mode": False}
         pump: asyncio.Task | None = None
 
-        async def pump_events() -> None:
-            async for ev in asr.events():
+        async def pump_events(source: ASRAdapter) -> None:
+            async for ev in source.events():
                 if ev.kind == "partial":
                     ep.update_partial(ev.text)
                     await session.on_partial(ev.text)
                 elif ev.kind == "final":
-                    if state["drops"]:
-                        state["drops"] -= 1
+                    utt = utts.popleft() if utts else None
+                    if utt and utt.dropped:
+                        await session.report_ignored(utt, ev.text)
                         continue
-                    session.set_command_mode(modes.popleft() if modes else state["command_mode"])
-                    await session.on_final(ev.text)
+                    session.set_command_mode(utt.command_mode if utt else state["command_mode"])
+                    await session.on_final(ev.text, utt)
                 elif ev.kind == "status":
+                    if ev.text == "error":
+                        await abandon_asr()
                     await send({"type": "status", "value": ev.text, "detail": ""})
 
+        async def abandon_asr() -> None:
+            """The speech connection is gone for good: close the run; the next Dictate reconnects."""
+            nonlocal pump, asr
+            state["listening"] = False
+            ep.reset()
+            while utts:
+                await session.report_ignored(utts.popleft(), "")
+            if run:
+                run.request_stop()
+                await send(run.snapshot())
+            pump, asr = None, asr_factory()
+
         async def end_utterance(dropped: bool) -> None:
-            if dropped:
-                state["drops"] += 1
-                if modes:
-                    modes.pop()
-            await asr.activity_end()
+            utt = utts[-1] if utts else None
+            if utt:
+                utt.dropped = dropped
+                utt.speech_end = time.monotonic() - ep.silence_ms / 1000
+            token = current_utterance.set(utt)          # the ASR cost of this audio belongs to it
+            try:
+                await asr.activity_end()
+            finally:
+                current_utterance.reset(token)
 
         async def on_audio(frame: bytes) -> None:
-            if not state["listening"]:
+            if not state["listening"] or run is None:
                 return
             frame_ms = max(1, len(frame) // 32)                    # PCM16 @ 16 kHz = 32 bytes/ms
             ev = ep.feed(vad.is_speech(frame), frame_ms)
             preroll.append(frame)
             if ev == "start":
-                modes.append(state["command_mode"])
+                utt = run.new_utterance()
+                utt.command_mode = state["command_mode"]
+                utts.append(utt)
                 await asr.activity_start()
                 for f in list(preroll):
                     await asr.send_audio(f)
@@ -116,27 +140,35 @@ def create_app(asr_factory: Callable[[], ASRAdapter] | None = None,
                 await end_utterance(True)
 
         async def on_control(msg: dict) -> None:
-            nonlocal pump
+            nonlocal pump, run
             kind = msg.get("type")
             if kind == "start" and not state["listening"]:
-                try:
-                    await asr.connect()
-                except Exception as e:
-                    log.warning("ASR connect failed: %s", e)
-                    detail = ("speech service not running - start it with: python -m asr_service.server"
-                              if isinstance(e, OSError) and s.asr_backend == "whisper"
-                              else f"speech service unavailable ({type(e).__name__})")
-                    await send({"type": "status", "value": "error", "detail": detail})
-                    return
-                pump = asyncio.create_task(pump_events())
+                if pump is None:                       # one speech connection per socket
+                    try:
+                        await asr.connect()
+                    except Exception as e:
+                        log.warning("ASR connect failed: %s", e)
+                        detail = ("speech service not running - start it with: python -m asr_service.server"
+                                  if isinstance(e, OSError) and s.asr_backend == "whisper"
+                                  else f"speech service unavailable ({type(e).__name__})")
+                        await send({"type": "status", "value": "error", "detail": detail})
+                        return
+                    pump = asyncio.create_task(pump_events(asr))
+                run = Run(tracker, s.usd_inr)
+                ep.reset()
+                preroll.clear()
                 state["listening"] = True
                 await send({"type": "status", "value": "listening", "detail": ""})
+                await send(run.snapshot())
             elif kind == "stop" and state["listening"]:
                 state["listening"] = False
                 if ep.speaking:
+                    await end_utterance(False)
                     ep.reset()
-                    await asr.activity_end()
                 preroll.clear()
+                if run:
+                    run.request_stop()
+                    await send(run.snapshot())
             elif kind == "undo":
                 await session.undo()
             elif kind == "command_mode":

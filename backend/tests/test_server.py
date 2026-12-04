@@ -20,9 +20,10 @@ class FakeASR:
     def __init__(self, final_text="hello"):
         self.final_text, self.q = final_text, asyncio.Queue()
         self.audio, self.started, self.ended, self.closed = [], 0, 0, False
+        self.connects = 0
         FakeASR.instances.append(self)
 
-    async def connect(self): pass
+    async def connect(self): self.connects += 1
     async def close(self): self.closed = True; await self.q.put(None)
     async def send_audio(self, pcm): self.audio.append(pcm)
     async def activity_start(self): self.started += 1
@@ -155,3 +156,56 @@ def test_asr_closed_on_disconnect(client):
             break
         import time; time.sleep(0.02)
     assert asr.closed
+
+
+# ---- runs --------------------------------------------------------------------------------------
+def wait_usage(ws, state):
+    while True:
+        m = wait_for(ws, "usage")
+        if m["state"] == state:
+            return m
+
+
+def test_start_opens_a_run_and_stop_closes_it(client):
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"type": "start"})
+        first = wait_usage(ws, "running")
+        assert first["counts"]["utterances"] == 0
+        speak(ws)
+        assert wait_for(ws, "activity")["path"] == "fast"
+        ws.send_json({"type": "stop"})
+        last = wait_usage(ws, "stopped")
+        assert last["run_id"] == first["run_id"] and last["counts"]["utterances"] == 1
+
+
+def test_second_dictate_resets_counts_and_reuses_the_connection(client):
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"type": "start"}); a = wait_usage(ws, "running")
+        speak(ws); wait_for(ws, "activity")
+        ws.send_json({"type": "stop"}); wait_usage(ws, "stopped")
+        ws.send_json({"type": "start"})
+        while True:
+            b = wait_for(ws, "usage")
+            if b["run_id"] != a["run_id"]:
+                break
+        assert b["counts"]["utterances"] == 0
+        speak(ws); assert wait_for(ws, "activity")["run_id"] == b["run_id"]
+    assert len(FakeASR.instances) == 1 and FakeASR.instances[0].connects == 1
+
+
+def test_noise_burst_is_counted_ignored_and_run_stops(client):
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"type": "start"}); wait_usage(ws, "running")
+        speak(ws, speech_frames=3, silence_frames=40)
+        assert wait_for(ws, "activity")["path"] == "ignored"
+        ws.send_json({"type": "stop"})
+        assert wait_usage(ws, "stopped")["counts"]["ignored"] == 1
+
+
+def test_stop_mid_sentence_counts_the_utterance_before_stopped(client):
+    with client.websocket_connect("/ws") as ws:
+        ws.send_json({"type": "start"}); wait_usage(ws, "running")
+        for _ in range(20):
+            ws.send_bytes(SPEECH)
+        ws.send_json({"type": "stop"})
+        assert wait_usage(ws, "stopped")["counts"]["utterances"] == 1

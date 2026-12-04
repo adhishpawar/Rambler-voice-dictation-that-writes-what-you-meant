@@ -4,7 +4,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", env_ignore_empty=True)
 
     gemini_api_key: str = ""
     live_model: str = "gemini-3.5-transcribe-live"
@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     # cost tracking: per-model price table lives in usage.DEFAULT_PRICES; extend via JSON here
     prices_json: str = ""
     usage_log: str = "usage.jsonl"
+    usd_inr: float | None = None          # rupees per dollar; unset = no INR figures
 
 
 @lru_cache

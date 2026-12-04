@@ -25,6 +25,11 @@ class Endpointer:
     def speaking(self) -> bool:
         return self._speaking
 
+    @property
+    def silence_ms(self) -> int:
+        """Trailing silence of the current (or just ended) utterance."""
+        return self._silence_ms
+
     def reset(self) -> None:
         self._speaking = False
         self._speech_ms = self._silence_ms = 0

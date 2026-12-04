@@ -3,9 +3,15 @@ to the price table also re-prices history."""
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import time
+from contextvars import ContextVar
 from pathlib import Path
+
+log = logging.getLogger("rambler.usage")
+# The utterance (runs.Utterance) that calls recorded right now belong to; asyncio tasks inherit it.
+current_utterance: ContextVar = ContextVar("rambler_utterance", default=None)
 
 # USD per 1M tokens, Gemini API *paid tier* list prices (https://ai.google.dev/gemini-api/docs/pricing,
 # read 2026-12-02). The free tier is free of charge but uses your data to improve Google's products.
@@ -33,8 +39,16 @@ class UsageTracker:
         row = {"ts": time.time(), "model": model, "in": tokens_in, "out": tokens_out,
                "usd": round(self.cost(model, tokens_in, tokens_out), 8),
                "latency_s": round(latency_s, 3), "ok": ok, **extra}
-        with self._lock, self.path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(row) + "\n")
+        utt = current_utterance.get()
+        if utt is not None:
+            row["run_id"] = utt.run.id
+            utt.rows.append(row)
+            utt.run.add(row)
+        try:
+            with self._lock, self.path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(row) + "\n")
+        except OSError:                          # accounting must never break dictation
+            log.warning("could not write %s", self.path, exc_info=True)
 
     def totals(self, since: float | None = None) -> dict:
         """Aggregate over the log (optionally only rows newer than `since`, a unix timestamp)."""
