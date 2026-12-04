@@ -2,14 +2,17 @@
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal, Protocol
+
+from .problems import Problem
 
 
 @dataclass(frozen=True)
 class AsrEvent:
     kind: Literal["partial", "final", "status"]
     text: str            # partial/final: transcript; status: "reconnecting" | "error"
+    problem: Problem | None = field(default=None, compare=False)      # why, for status "error"
 
 
 class ASRAdapter(Protocol):

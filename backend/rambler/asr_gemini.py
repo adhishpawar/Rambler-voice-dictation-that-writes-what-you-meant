@@ -17,6 +17,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Protocol
 
 from .asr_base import AsrEvent
+from .problems import Problem, classify
 from .usage import UsageTracker
 
 log = logging.getLogger("rambler.asr.gemini")
@@ -91,6 +92,7 @@ class GeminiLiveASR:
         self._done = asyncio.Event()
         self._wake = asyncio.Event()
         self._recover_lock = asyncio.Lock()
+        self._failures = 0                      # consecutive; reset only when the session delivers something
         self._t_end = 0.0
 
     # ---- adapter API ----------------------------------------------------
@@ -169,12 +171,14 @@ class GeminiLiveASR:
             await op(tr)
         except Exception as e:                      # noqa: BLE001 - any transport failure triggers recovery
             log.warning("Live send failed: %s", e)
-            await self._recover(tr)
+            await self._recover(tr, e)
 
     async def _read(self, tr: LiveTransport) -> None:
+        cause: Exception | None = None
         try:
             async for ev in tr.events():
                 kind = ev[0]
+                self._failures = 0
                 log.debug("live event %s", ev)
                 if kind == "interim":
                     self._last_interim = clean_transcript(ev[1])
@@ -192,8 +196,9 @@ class GeminiLiveASR:
                     self._usage = (ev[1], ev[2])
         except Exception as e:                      # noqa: BLE001
             log.warning("Live receive failed: %s", e)
+            cause = e
         if not self._closed and tr is self._tr:
-            await self._recover(tr)
+            await self._recover(tr, cause)
 
     async def _finalize(self) -> None:
         """Emit the final once `generation_complete` arrives, or `grace_s` after the last transcript part
@@ -226,21 +231,27 @@ class GeminiLiveASR:
         self.tracker.record(self.model, tin, tout, time.monotonic() - self._t_end, True, kind="asr",
                             audio_s=round(secs, 2), estimated=self._usage is None)
 
-    async def _recover(self, failed: LiveTransport | None) -> None:
+    async def _recover(self, failed: LiveTransport | None, cause: Exception | None = None) -> None:
         async with self._recover_lock:
             if self._closed or self._tr is not failed:
                 return
-            await self._q.put(AsrEvent("status", "reconnecting"))
-            for attempt in range(1, self.max_retries + 1):
-                await asyncio.sleep(self.backoff_s * attempt)
-                try:
-                    await self._open()
-                    await self._replay()
-                    return
-                except Exception as e:              # noqa: BLE001
-                    log.warning("Live reconnect %d/%d failed: %s", attempt, self.max_retries, e)
+            problem: Problem | None = classify(cause) if cause else None
+            if problem is None or problem.retryable:          # a bad key or empty quota will not heal by retrying
+                await self._q.put(AsrEvent("status", "reconnecting"))
+                while self._failures < self.max_retries:
+                    self._failures += 1
+                    await asyncio.sleep(self.backoff_s * self._failures)
+                    try:
+                        await self._open()
+                        await self._replay()
+                        return
+                    except Exception as e:                    # noqa: BLE001
+                        log.warning("Live reconnect %d/%d failed: %s", self._failures, self.max_retries, e)
+                        problem = classify(e)
+                        if not problem.retryable:
+                            break
             self._closed = True
-            await self._q.put(AsrEvent("status", "error"))
+            await self._q.put(AsrEvent("status", "error", problem=problem))
             await self._q.put(None)
 
     async def _replay(self) -> None:

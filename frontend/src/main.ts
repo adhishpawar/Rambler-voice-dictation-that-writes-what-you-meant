@@ -2,7 +2,7 @@ import "./style.css";
 import workletUrl from "./audio-worklet.js?url";
 import { Orb, type OrbState } from "./orb";
 import { addActivity, buildGuide, clearActivity, clock, inr, renderUsage, usd } from "./panels";
-import type { ClientMsg, DocMsg, ServerMsg, StatusValue, UsageMsg } from "./protocol";
+import type { ClientMsg, DocMsg, ProblemMsg, ServerMsg, StatusValue, UsageMsg } from "./protocol";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const docEl = $("doc"), partialEl = $("partial");
@@ -12,6 +12,8 @@ const statusPill = $("status"), statusLabel = $("status-label"), caption = $("or
 const runTime = $("run-time"), runCount = $("run-count"), runCost = $("run-cost"), runState = $("run-state");
 const usageTable = $<HTMLTableElement>("usage-table"), usageSummary = $("usage-summary"), usageNote = $("usage-note");
 const activity = $("activity");
+const problemBox = $("problem"), problemTitle = $("problem-title"), problemHint = $("problem-hint");
+const problemClose = $<HTMLButtonElement>("problem-close");
 
 const orb = new Orb($<HTMLCanvasElement>("orb"));
 const flashCommand = buildGuide($("guide"));
@@ -26,6 +28,7 @@ let statusDetail = "";
 let lastVoice = 0;
 let usage: UsageMsg | null = null;
 let usageAt = 0;
+let blocked = false;                    // a problem that makes dictation impossible (no API key)
 
 // ---- socket ---------------------------------------------------------------
 function send(msg: ClientMsg) {
@@ -36,7 +39,7 @@ function connect() {
   const proto = location.protocol === "https:" ? "wss" : "ws";
   ws = new WebSocket(`${proto}://${location.host}/ws`);
   ws.binaryType = "arraybuffer";
-  ws.onopen = () => { setStatus("listening"); if (dictating) send({ type: "start" }); };
+  ws.onopen = () => { hideProblem(); setStatus("listening"); if (dictating) send({ type: "start" }); };
   ws.onclose = () => {
     setStatus("offline");
     if (usage && usage.state !== "stopped") { usage = { ...usage, state: "stopped" }; tick(); }
@@ -52,12 +55,30 @@ function handle(m: ServerMsg) {
     case "status": setStatus(m.value, m.detail); break;
     case "notice": showToast(m.text); break;
     case "usage": onUsage(m); break;
+    case "problem": showProblem(m); break;
     case "activity":
       if (m.run_id === usage?.run_id) addActivity(activity, m);
       flashCommand(m.commands);
       break;
   }
 }
+
+// ---- problems (key, quota, network) ----------------------------------------
+function showProblem(m: ProblemMsg) {
+  problemTitle.textContent = m.title;
+  problemHint.textContent = m.hint;
+  problemBox.dataset.code = m.code;
+  problemBox.hidden = false;
+  problemClose.hidden = m.blocking;
+  if (m.blocking) { blocked = true; dictateBtn.disabled = true; }
+}
+
+function hideProblem() {
+  blocked = false;
+  dictateBtn.disabled = false;
+  problemBox.hidden = true;
+}
+problemClose.onclick = () => (problemBox.hidden = true);
 
 // ---- run telemetry --------------------------------------------------------
 function onUsage(m: UsageMsg) {
@@ -124,11 +145,11 @@ function orbState(): OrbState {
 }
 
 function paintStatus() {
-  const s = orbState();
+  const s = blocked ? "error" : orbState();
   orb.setState(s);
   statusPill.dataset.state = s;
-  statusLabel.textContent = CAPTIONS[s][0];
-  caption.textContent = s === "error" && statusDetail ? statusDetail : CAPTIONS[s][1];
+  statusLabel.textContent = blocked ? "unavailable" : CAPTIONS[s][0];
+  caption.textContent = blocked ? "Dictation is unavailable" : s === "error" && statusDetail ? statusDetail : CAPTIONS[s][1];
 }
 
 function setStatus(v: StatusValue | "offline", detail = "") {
@@ -160,6 +181,7 @@ function onFrame(buf: ArrayBuffer) {
 }
 
 async function startDictation() {
+  if (!blocked) hideProblem();
   dictateBtn.disabled = true;
   try {
     stream = await navigator.mediaDevices.getUserMedia({
@@ -175,7 +197,7 @@ async function startDictation() {
     showToast("Microphone unavailable or access denied");
     return;
   } finally {
-    dictateBtn.disabled = false;
+    dictateBtn.disabled = blocked;
   }
   dictating = true;
   dictateLabel.textContent = "Stop";

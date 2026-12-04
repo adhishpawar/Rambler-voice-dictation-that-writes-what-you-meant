@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from .asr_base import ASRAdapter
 from .config import get_settings
 from .endpointer import Endpointer
+from .problems import MISSING_KEY, classify
 from .processor import ContentProcessor
 from .runs import Run, Utterance
 from .session import Session
@@ -51,6 +52,10 @@ def create_app(asr_factory: Callable[[], ASRAdapter] | None = None,
                tracker: UsageTracker | None = None) -> FastAPI:
     s = get_settings()
     tracker = tracker or UsageTracker(s.usage_log, json.loads(s.prices_json) if s.prices_json else None)
+    needs_key = processor_factory is None or (asr_factory is None and s.asr_backend == "gemini_live")
+    missing_key = needs_key and not s.gemini_api_key
+    if missing_key:
+        log.warning("GEMINI_API_KEY is not set: dictation is disabled until it is added to .env")
     asr_factory = asr_factory or _make_default_asr(tracker)
     processor_factory = processor_factory or _make_default_processor(tracker)
     app = FastAPI(title="Rambler")
@@ -77,6 +82,9 @@ def create_app(asr_factory: Callable[[], ASRAdapter] | None = None,
         state = {"listening": False, "command_mode": False}
         pump: asyncio.Task | None = None
 
+        if missing_key:
+            await send(MISSING_KEY.message(blocking=True))
+
         async def pump_events(source: ASRAdapter) -> None:
             async for ev in source.events():
                 if ev.kind == "partial":
@@ -92,7 +100,9 @@ def create_app(asr_factory: Callable[[], ASRAdapter] | None = None,
                 elif ev.kind == "status":
                     if ev.text == "error":
                         await abandon_asr()
-                    await send({"type": "status", "value": ev.text, "detail": ""})
+                        if ev.problem:
+                            await send(ev.problem.message())
+                    await send({"type": "status", "value": ev.text, "detail": ev.problem.title if ev.problem else ""})
 
         async def abandon_asr() -> None:
             """The speech connection is gone for good: close the run; the next Dictate reconnects."""
@@ -142,15 +152,21 @@ def create_app(asr_factory: Callable[[], ASRAdapter] | None = None,
         async def on_control(msg: dict) -> None:
             nonlocal pump, run
             kind = msg.get("type")
-            if kind == "start" and not state["listening"]:
+            if kind == "start" and missing_key:
+                await send(MISSING_KEY.message(blocking=True))
+                await send({"type": "status", "value": "error", "detail": MISSING_KEY.title})
+            elif kind == "start" and not state["listening"]:
                 if pump is None:                       # one speech connection per socket
                     try:
                         await asr.connect()
                     except Exception as e:
                         log.warning("ASR connect failed: %s", e)
-                        detail = ("speech service not running - start it with: python -m asr_service.server"
-                                  if isinstance(e, OSError) and s.asr_backend == "whisper"
-                                  else f"speech service unavailable ({type(e).__name__})")
+                        if isinstance(e, OSError) and s.asr_backend == "whisper":
+                            detail = "speech service not running - start it with: python -m asr_service.server"
+                        else:
+                            problem = classify(e)
+                            await send(problem.message())
+                            detail = problem.title
                         await send({"type": "status", "value": "error", "detail": detail})
                         return
                     pump = asyncio.create_task(pump_events(asr))

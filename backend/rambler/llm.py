@@ -9,11 +9,16 @@ from pydantic import ValidationError
 
 from .config import get_settings
 from .ops import Op, OpList
+from .problems import Problem, classify
 from .usage import UsageTracker
 
 
 class LLMError(Exception):
-    pass
+    """`problem` is set when the call itself failed (key, quota, network...), not for a bad answer."""
+
+    def __init__(self, message: str, problem: Problem | None = None):
+        super().__init__(message)
+        self.problem = problem
 
 
 SYSTEM_PROMPT = """You turn one dictated utterance into edit operations for a text buffer.
@@ -71,13 +76,16 @@ class GeminiClient:
     """google-genai wrapper. Logs every call to the UsageTracker."""
 
     def __init__(self, api_key: str, model: str, tracker: UsageTracker | None = None):
-        from google import genai
-        self._client = genai.Client(api_key=api_key)
+        self._api_key = api_key
+        self._client = None                  # built on first call, so a missing key never crashes the server
         self.model = model
         self.tracker = tracker
 
     async def generate_json(self, system: str, prompt: str, schema: dict, timeout_s: float) -> str:
+        from google import genai
         from google.genai import types
+        if self._client is None:
+            self._client = genai.Client(api_key=self._api_key)
         cfg = types.GenerateContentConfig(
             system_instruction=system, temperature=0,
             response_mime_type="application/json", response_schema=schema)
@@ -110,10 +118,10 @@ class LLMRouter:
             ops = [{k: v for k, v in o.items() if v is not None} for o in data["ops"]]
             return OpList.validate_python(ops)
         except asyncio.TimeoutError as e:
-            raise LLMError("timeout") from e
+            raise LLMError("timeout", classify(e)) from e
         except (json.JSONDecodeError, KeyError, TypeError, ValidationError) as e:
             raise LLMError(f"invalid response: {e}") from e
         except LLMError:
             raise
         except Exception as e:  # transport / API errors
-            raise LLMError(f"transport: {e}") from e
+            raise LLMError(f"transport: {e}", classify(e)) from e

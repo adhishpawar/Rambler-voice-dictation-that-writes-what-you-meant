@@ -10,6 +10,7 @@ from .fastpath import is_fast_path, sentence_case
 from .llm import LLMError, LLMRouter
 from .normalize import normalize_numbers, strip_fillers
 from .ops import InsertContent, Op
+from .problems import Problem
 from .punctuation import punctuation_pass
 
 log = logging.getLogger("rambler.processor")
@@ -22,6 +23,7 @@ class ProcessResult:
     used_llm: bool = False
     fallback: bool = False
     notice: str | None = None
+    problem: Problem | None = None       # why the cleanup call failed, if it did
 
 
 def relocate_locked(text: str, symbols: list[str]) -> list[tuple[int, int]]:
@@ -73,7 +75,9 @@ class ContentProcessor:
             ops = await self.router.route(buffer, punct.text, punct.locked, mode)
         except LLMError as e:
             log.warning("LLM failed (%s); using fallback for %r", e, utterance)
-            return self._fallback(punct.text, symbols, mode, used_llm=True)
+            result = self._fallback(punct.text, symbols, mode, used_llm=True)
+            result.problem = e.problem
+            return result
 
         if mode == "command":
             ops = [o for o in ops if not isinstance(o, InsertContent)]

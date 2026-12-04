@@ -25,7 +25,8 @@
       </aside>
 
       <main class="stage">
-        <div class="orb-wrap"><canvas id="orb" aria-hidden="true"></canvas><p id="orb-caption" class="caption"></p></div>
+        <div class="orb-wrap">
+          <div id="problem" class="problem" role="alert" hidden><div><strong id="problem-title"></strong><span id="problem-hint"></span></div><button id="problem-close" aria-label="Dismiss">✕</button></div><canvas id="orb" aria-hidden="true"></canvas><p id="orb-caption" class="caption"></p></div>
         <section id="editor" class="editor" aria-live="polite" aria-label="Dictated text"><span id="doc"></span><span id="partial" class="partial"></span></section>
         <div class="bar">
           <button id="dictate" class="primary"><span class="rec" aria-hidden="true"></span><span id="dictate-label">Dictate</span></button>

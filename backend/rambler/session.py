@@ -11,6 +11,7 @@ from .grammar import match_command
 from .grounder import find_anchor, is_noop
 from .normalize import strip_fillers
 from .ops import InsertContent, InsertFormat, Op, Replace, Undo
+from .problems import Problem
 from .processor import ContentProcessor, ProcessResult
 from .runs import Utterance
 from .usage import current_utterance
@@ -50,6 +51,7 @@ class Session:
         self._actions: list[str] = []           # what the item being applied did (worker is serial)
         self._notices: list[str] = []
         self._ungrounded: str | None = None
+        self._problem: Problem | None = None
 
     # ---- inputs ---------------------------------------------------------
     def set_command_mode(self, on: bool) -> None:
@@ -109,7 +111,7 @@ class Session:
     async def _run(self) -> None:
         while True:
             item = await self._queue.get()
-            self._actions, self._notices, self._ungrounded = [], [], None
+            self._actions, self._notices, self._ungrounded, self._problem = [], [], None, None
             token = current_utterance.set(item.utt)
             try:
                 await self._apply_item(item)
@@ -135,8 +137,8 @@ class Session:
             if item.utt:
                 if self._ungrounded:
                     used_llm = bool(item.utt.rows and any(r.get("kind") != "asr" for r in item.utt.rows))
-                    await self._report(item.utt, "content", "llm" if used_llm else "fast",
-                                       f"Couldn't find '{self._ungrounded}', written as text", item.raw)
+                    action = self._summary() if self._problem else f"Couldn't find '{self._ungrounded}', written as text"
+                    await self._report(item.utt, "content", "llm" if used_llm else "fast", action, item.raw)
                 else:
                     await self._report(item.utt, "command", "grammar", self._summary(), item.raw,
                                        [_command_key(o) for o in item.ops])
@@ -148,6 +150,8 @@ class Session:
         except Exception:
             log.exception("processor crashed")
             result = ProcessResult([InsertContent(text=item.raw)], fallback=True)
+        if result.problem:
+            await self._tell(result.problem)
         if result.notice:
             await self._notice(result.notice)
 
@@ -190,6 +194,8 @@ class Session:
                     return None
                 self._ungrounded = op.anchor
                 res = await self.processor.process(self.doc.displayed_text(), raw, "auto", force_content=True)
+                if res.problem:
+                    await self._tell(res.problem)
                 for o in res.ops:                # treated as content: only insertions are honoured
                     if isinstance(o, InsertContent):
                         self.doc.apply(o)
@@ -211,7 +217,13 @@ class Session:
         self._notices.append(text)
         await self.send({"type": "notice", "text": text})
 
+    async def _tell(self, problem: Problem) -> None:
+        self._problem = problem
+        await self.send(problem.message())
+
     def _summary(self) -> str:
+        if self._problem:
+            return f"Inserted without cleanup: {self._problem.title}"
         return ", ".join(self._actions) or ", ".join(self._notices) or "Nothing changed"
 
     async def report_ignored(self, utt: Utterance, said: str) -> None:

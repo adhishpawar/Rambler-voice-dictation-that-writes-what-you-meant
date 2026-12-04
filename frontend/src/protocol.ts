@@ -12,6 +12,14 @@ export interface DocMsg {
 export interface StatusMsg { type: "status"; value: StatusValue; detail: string }
 export interface NoticeMsg { type: "notice"; text: string }
 
+export interface ProblemMsg {
+  type: "problem";
+  code: "missing_key" | "invalid_key" | "quota" | "model" | "network" | "timeout" | "other";
+  title: string;
+  hint: string;
+  blocking: boolean;      // true: dictation cannot work until it is fixed
+}
+
 export interface UsageRow {
   model: string;
   purpose: "speech" | "cleanup";
@@ -52,7 +60,7 @@ export interface ActivityMsg {
   inr: number | null;
 }
 
-export type ServerMsg = PartialMsg | DocMsg | StatusMsg | NoticeMsg | UsageMsg | ActivityMsg;
+export type ServerMsg = PartialMsg | DocMsg | StatusMsg | NoticeMsg | UsageMsg | ActivityMsg | ProblemMsg;
 
 export type ClientMsg =
   | { type: "start" }
