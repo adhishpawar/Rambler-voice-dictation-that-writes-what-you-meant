@@ -53,16 +53,23 @@ async def run_clip(ws, name: str, path: Path) -> None:
     await stream(ws, [b"\x00" * (32 * FRAME_MS)] * int(1600 / FRAME_MS))     # 1.6 s of silence
     await asyncio.sleep(4.0)                                                  # let transcription + cleanup finish
     task.cancel()
-    last_partial = ""
+    last_partial, last_usage = "", None
     for ts, m in log:
         rel = f"{(ts - t['end']) * 1000:+6.0f}ms"
         if m["type"] == "partial":
             last_partial = m["text"]
         elif m["type"] == "doc":
             print(f"  {rel} doc    {m['text']!r}  undo={m['undo_label']!r}")
+        elif m["type"] == "activity":
+            print(f"  {rel} activity {m['kind']}/{m['path']}: {m['action']!r} {m['latency_ms']} ms, "
+                  f"{m['tokens_in']}+{m['tokens_out']} tok, ${m['usd']:.6f}")
+        elif m["type"] == "usage":
+            last_usage = m
         elif m["type"] in ("notice", "status") and not (m["type"] == "status" and m["value"] in ("processing", "listening")):
             print(f"  {rel} {m['type']:6} {m}")
     print(f"  last partial seen: {last_partial!r}")
+    if last_usage:
+        print(f"  usage: {last_usage['summary']}")
 
 
 async def main(names: list[str]) -> None:

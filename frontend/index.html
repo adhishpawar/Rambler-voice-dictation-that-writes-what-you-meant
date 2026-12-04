@@ -3,24 +3,51 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark" />
     <title>Rambler</title>
   </head>
   <body>
-    <main class="app">
-      <header>
-        <h1>Rambler</h1>
-        <div class="status"><span id="dot" class="dot"></span><span id="status-label">offline</span></div>
+    <div class="shell">
+      <header class="top">
+        <div class="brand"><span class="mark" aria-hidden="true"></span><div><h1>RAMBLER</h1><p>speak it, mean it</p></div></div>
+        <div id="status" class="status" role="status"><span class="dot"></span><span id="status-label">offline</span></div>
+        <dl class="stats">
+          <div><dt>Run time</dt><dd id="run-time">00:00</dd></div>
+          <div><dt>Utterances</dt><dd id="run-count">0</dd></div>
+          <div><dt>Run cost</dt><dd id="run-cost">$0.0000 · ₹ --</dd></div>
+        </dl>
       </header>
 
-      <section id="editor" class="editor" aria-live="polite" aria-label="Dictated text"><span id="doc"></span><span id="partial" class="partial"></span></section>
+      <aside class="panel guide-panel">
+        <h2>Voice commands</h2>
+        <ul id="guide" class="guide"></ul>
+        <p class="hint">Spoken punctuation works too: “comma”, “colon”, “full stop”.</p>
+      </aside>
 
-      <footer class="bar">
-        <button id="dictate" class="primary">🎤 Dictate</button>
-        <button id="undo" disabled>↶ Undo</button>
-        <button id="copy">Copy</button>
-      </footer>
-      <div id="toast" class="toast" role="status"></div>
-    </main>
+      <main class="stage">
+        <div class="orb-wrap"><canvas id="orb" aria-hidden="true"></canvas><p id="orb-caption" class="caption"></p></div>
+        <section id="editor" class="editor" aria-live="polite" aria-label="Dictated text"><span id="doc"></span><span id="partial" class="partial"></span></section>
+        <div class="bar">
+          <button id="dictate" class="primary"><span class="rec" aria-hidden="true"></span><span id="dictate-label">Dictate</span></button>
+          <button id="undo" disabled>↶ Undo</button>
+          <button id="copy">Copy text</button>
+        </div>
+      </main>
+
+      <aside class="side">
+        <section class="panel">
+          <h2>This run <span id="run-state" class="chip">waiting</span></h2>
+          <div class="table-wrap"><table id="usage-table"></table></div>
+          <p id="usage-summary" class="summary">Press Dictate to start a run. Tokens and cost appear here.</p>
+          <p id="usage-note" class="hint"></p>
+        </section>
+        <section class="panel grow">
+          <h2>Activity</h2>
+          <ul id="activity" class="activity"></ul>
+        </section>
+      </aside>
+    </div>
+    <div id="toast" class="toast" role="status"></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>
