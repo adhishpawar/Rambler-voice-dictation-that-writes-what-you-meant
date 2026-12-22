@@ -6,10 +6,15 @@ Behaviour verified with scripts/live_probe.py:
   * `input_transcription` (final) + `generation_complete` arrive ~300-550 ms after activity_end;
   * VERBATIM mode must be used (SMART runs its own edit commands inside Gemini);
   * the final sometimes drops spoken words the interim still had ("new line", "colon") -> `reconcile`.
+
+Server messages carry no utterance id, so only one utterance is on the wire at a time: whatever is said
+while the previous one is still being transcribed is held back and sent once that transcript is in.
 """
 from __future__ import annotations
 
 import asyncio
+import collections
+import contextvars
 import logging
 import re
 import time
@@ -70,9 +75,12 @@ class GeminiLiveASR:
     def __init__(self, transport_factory: Callable[[], Awaitable[LiveTransport]], model: str = "",
                  tracker: UsageTracker | None = None, max_retries: int = 3, backoff_s: float = 0.2,
                  finalize_timeout_s: float = 3.0, chunk_ms: int = 100, session_max_s: float = 540.0,
-                 buffer_cap_s: float = 30.0, grace_s: float = 0.15):
+                 buffer_cap_s: float = 30.0, grace_s: float = 0.15, settle_s: float = 0.5):
         self._factory, self.model, self.tracker = transport_factory, model, tracker
-        self.grace_s = grace_s
+        self.grace_s, self.settle_s = grace_s, settle_s
+        self._busy = False                      # an ended utterance is still waiting for its transcript
+        self._held: collections.deque = collections.deque()      # (op, audio, context) said in the meantime
+        self._turn_lock = asyncio.Lock()
         self.max_retries, self.backoff_s = max_retries, backoff_s
         self.finalize_timeout_s, self.chunk = finalize_timeout_s, int(chunk_ms * BYTES_PER_SEC / 1000)
         self.session_max_s, self.cap = session_max_s, int(buffer_cap_s * BYTES_PER_SEC)
@@ -112,6 +120,39 @@ class GeminiLiveASR:
         await self._q.put(None)
 
     async def activity_start(self) -> None:
+        await self._submit("start")
+
+    async def send_audio(self, pcm: bytes) -> None:
+        await self._submit("audio", pcm)
+
+    async def activity_end(self) -> None:
+        await self._submit("end")
+
+    # ---- one utterance at a time ----------------------------------------
+    async def _submit(self, op: str, pcm: bytes = b"") -> None:
+        ctx = contextvars.copy_context()             # keeps the cost with the utterance it belongs to
+        async with self._turn_lock:
+            if self._held or (op == "start" and self._busy):
+                self._held.append((op, pcm, ctx))
+            else:
+                await self._apply(op, pcm, ctx)
+
+    async def _release(self) -> None:
+        """The previous transcript is in: send what was held, up to the next utterance that must wait."""
+        async with self._turn_lock:
+            self._busy = False
+            while self._held and not (self._held[0][0] == "start" and self._busy):
+                await self._apply(*self._held.popleft())
+
+    async def _apply(self, op: str, pcm: bytes, ctx: contextvars.Context) -> None:
+        if op == "start":
+            await self._start_utterance()
+        elif op == "audio":
+            await self._add_audio(pcm)
+        else:
+            await self._end_utterance(ctx)
+
+    async def _start_utterance(self) -> None:
         if time.monotonic() - self._opened_at >= self.session_max_s and not self._awaiting_final:
             await self._reopen_quietly()            # Live sessions last ~10 min; renew between utterances
         self._utt_audio.clear(); self._pending.clear(); self._parts.clear()
@@ -120,7 +161,7 @@ class GeminiLiveASR:
         self._done.clear(); self._wake.clear()
         await self._safe(lambda tr: tr.activity_start())
 
-    async def send_audio(self, pcm: bytes) -> None:
+    async def _add_audio(self, pcm: bytes) -> None:
         if not self._in_utt:
             return
         self._utt_audio.extend(pcm)
@@ -131,14 +172,16 @@ class GeminiLiveASR:
             piece = bytes(self._pending[: self.chunk]); del self._pending[: self.chunk]
             await self._safe(lambda tr, p=piece: tr.send_audio(p))
 
-    async def activity_end(self) -> None:
+    async def _end_utterance(self, ctx: contextvars.Context) -> None:
         if self._pending:
             piece = bytes(self._pending); self._pending.clear()
             await self._safe(lambda tr: tr.send_audio(piece))
         self._in_utt, self._awaiting_final = False, True
         self._t_end = time.monotonic()
+        self._busy = True
+        self._done.clear()
         await self._safe(lambda tr: tr.activity_end())
-        self._finalizer = asyncio.create_task(self._finalize())
+        self._finalizer = asyncio.create_task(self._finalize(), context=ctx)
 
     async def events(self) -> AsyncIterator[AsrEvent]:
         while True:
@@ -182,14 +225,14 @@ class GeminiLiveASR:
                 log.debug("live event %s", ev)
                 if kind == "interim":
                     self._last_interim = clean_transcript(ev[1])
-                    if self._in_utt or self._awaiting_final:
+                    if (self._in_utt or self._awaiting_final) and not self._held:
                         await self._q.put(AsrEvent("partial", self._last_interim))
                 elif kind == "final_part":
                     if self._awaiting_final or self._in_utt:
                         self._parts.append(clean_transcript(ev[1]))
                         self._wake.set()
                 elif kind == "done":
-                    if self._awaiting_final:
+                    if self._awaiting_final or self._busy:
                         self._done.set()
                         self._wake.set()
                 elif kind == "usage":
@@ -222,6 +265,12 @@ class GeminiLiveASR:
         self._awaiting_final = False
         self._record_usage(text)
         await self._q.put(AsrEvent("final", text))
+        if not self._done.is_set():                 # let its trailing "done" pass before the next one starts
+            try:
+                await asyncio.wait_for(self._done.wait(), self.settle_s)
+            except asyncio.TimeoutError:
+                pass
+        await self._release()
 
     def _record_usage(self, text: str) -> None:
         if not self.tracker:

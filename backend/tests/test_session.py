@@ -2,7 +2,7 @@ import asyncio
 
 from rambler.fastpath import sentence_case
 from rambler.normalize import strip_fillers
-from rambler.ops import InsertContent
+from rambler.ops import DeleteLastWord, InsertContent, RemoveLastUtterance
 from rambler.processor import ProcessResult
 from rambler.session import Session
 
@@ -220,3 +220,66 @@ async def test_no_activity_without_a_run():
     s, sent = make_session()
     await s.on_final("hello"); await s.drain()
     assert not activities(sent)
+
+
+# ---- issue #2: a slow LLM edit must only touch text spoken before it ----------------------------
+class LateEdit:
+    """"oh ..." is an edit only the LLM understands, and it is slow; everything else is content."""
+    def __init__(self, ops): self.ops = ops
+
+    async def process(self, buffer, utterance, mode, force_content=False):
+        if utterance.startswith("oh"):
+            await asyncio.sleep(0.2)
+            return ProcessResult(self.ops, used_llm=True)
+        return ProcessResult([InsertContent(text=sentence_case(utterance))])
+
+
+async def run_late_edit(ops):
+    sent = []
+
+    async def send(m):
+        sent.append(m)
+
+    s = Session(LateEdit(ops), send)
+    await s.on_final("keep this safe"); await s.drain()
+    await s.on_final("oh and drop that final word")
+    await s.on_final("next sentence here")                      # arrives while the edit is still thinking
+    await s.drain()
+    return s, sent
+
+
+async def test_late_edit_leaves_later_sentences_alone():
+    s, sent = await run_late_edit([DeleteLastWord()])
+    assert last_doc(sent) == "Keep this Next sentence here."
+    await s.close()
+
+
+async def test_late_edit_with_new_text_keeps_spoken_order():
+    s, sent = await run_late_edit([DeleteLastWord(), InsertContent(text="Instead.")])
+    assert last_doc(sent) == "Keep this Instead. Next sentence here."
+    await s.close()
+
+
+async def test_late_remove_last_utterance_takes_the_earlier_one():
+    s, sent = await run_late_edit([RemoveLastUtterance()])
+    assert last_doc(sent) == "Next sentence here."
+    await s.close()
+
+
+async def test_undo_after_a_late_edit_removes_the_newest_sentence_first():
+    s, sent = await run_late_edit([DeleteLastWord()])
+    await s.undo(); await s.drain()
+    assert last_doc(sent) == "Keep this"
+    await s.undo(); await s.drain()
+    assert last_doc(sent) == "Keep this safe."
+    await s.close()
+
+
+async def test_two_quick_undos_do_not_stop_the_worker():
+    s, sent = make_session(delays={"three um": 0.2})
+    await s.on_final("one"); await s.on_final("two"); await s.drain()
+    await s.on_final("three um")                                 # keeps the worker busy
+    await s.undo(); await s.undo()
+    await asyncio.wait_for(s.drain(), 2)
+    assert last_doc(sent) == "One."
+    await s.close()

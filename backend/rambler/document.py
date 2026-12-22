@@ -104,6 +104,18 @@ class Document:
         for e in self.undo_stack:
             e.before = [s for s in e.before if s.id != seg_id]
 
+    def detach(self, ids: list[int]) -> list[Segment]:
+        """Take pending segments out (with their undo entries) so that edits cannot see them."""
+        held = [s for s in self.segments if s.id in ids]
+        for s in held:
+            self.remove(s.id)
+        return held
+
+    def reattach(self, held: list[Segment]) -> None:
+        for s in held:
+            self._push("Inserted text", s.id)
+            self.segments.append(s)
+
     # ---- applying ops --------------------------------------------------
     def apply(self, op: Op, span: tuple[int, int] | None = None) -> ApplyResult:
         if isinstance(op, Undo):

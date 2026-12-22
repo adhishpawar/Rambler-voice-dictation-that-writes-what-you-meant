@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import collections
+import contextlib
 import logging
 import time
 from collections.abc import Awaitable, Callable
@@ -20,7 +22,7 @@ log = logging.getLogger("rambler.session")
 Send = Callable[[dict], Awaitable[None]]
 
 
-@dataclass
+@dataclass(eq=False)                             # two identical Undo presses are still two items
 class _Item:
     raw: str
     mode: str
@@ -45,6 +47,7 @@ class Session:
         self.doc = Document()
         self.command_mode = False
         self._queue: asyncio.Queue[_Item] = asyncio.Queue()
+        self._waiting: collections.deque[_Item] = collections.deque()   # queued, i.e. spoken after the current one
         self._worker: asyncio.Task | None = None
         self._outstanding = 0
         self._unapplied_edits = 0               # queued non-content items (they act on displayed text)
@@ -80,8 +83,19 @@ class Session:
             # Show raw text at once, unless an earlier queued command still has to act on the older text.
             if item.mode == "auto" and self._unapplied_edits == 0:
                 item.seg_id = self.doc.add_pending(text)
+                self._waiting.append(item)
                 await self._send_doc()
         await self._enqueue(item)
+
+    @contextlib.contextmanager
+    def _earlier_only(self):
+        """Hide the text of later utterances while the current one changes the document, so an edit can only
+        reach what was said before it. Keep the block free of awaits."""
+        held = self.doc.detach([i.seg_id for i in self._waiting if i.seg_id is not None])
+        try:
+            yield
+        finally:
+            self.doc.reattach(held)
 
     async def undo(self) -> None:
         self._unapplied_edits += 1
@@ -101,6 +115,8 @@ class Session:
 
     # ---- worker ---------------------------------------------------------
     async def _enqueue(self, item: _Item) -> None:
+        if item not in self._waiting:
+            self._waiting.append(item)
         if self._outstanding == 0:
             await self.send({"type": "status", "value": "processing", "detail": ""})
         self._outstanding += 1
@@ -111,6 +127,7 @@ class Session:
     async def _run(self) -> None:
         while True:
             item = await self._queue.get()
+            self._waiting.remove(item)
             self._actions, self._notices, self._ungrounded, self._problem = [], [], None, None
             token = current_utterance.set(item.utt)
             try:
@@ -158,7 +175,8 @@ class Session:
         ops = result.ops
         seg_id = item.seg_id
         if seg_id is None and item.mode == "auto" and ops and isinstance(ops[0], InsertContent):
-            seg_id = self.doc.add_pending(item.raw)
+            with self._earlier_only():
+                seg_id = self.doc.add_pending(item.raw)
         elif seg_id is not None and not (ops and isinstance(ops[0], InsertContent)):
             self.doc.remove(seg_id)              # edits first: they act on text before this utterance
             seg_id = None
@@ -186,28 +204,34 @@ class Session:
         if isinstance(op, Replace):
             if is_noop(op.anchor, op.replacement):
                 await self._notice("couldn't tell what to change"); return None
-            span = find_anchor(self.doc.displayed_text(), op.anchor)
+            with self._earlier_only():
+                span = find_anchor(self.doc.displayed_text(), op.anchor)
+                r = self.doc.apply(op, span) if span is not None else None
             if span is None:
                 if mode == "command":
                     await self._notice(f"couldn't find '{op.anchor}'"); return None
                 if from_content:                 # LLM-proposed edit that does not ground: ignore
                     return None
                 self._ungrounded = op.anchor
-                res = await self.processor.process(self.doc.displayed_text(), raw, "auto", force_content=True)
+                with self._earlier_only():
+                    earlier = self.doc.displayed_text()
+                res = await self.processor.process(earlier, raw, "auto", force_content=True)
                 if res.problem:
                     await self._tell(res.problem)
                 for o in res.ops:                # treated as content: only insertions are honoured
                     if isinstance(o, InsertContent):
-                        self.doc.apply(o)
+                        with self._earlier_only():
+                            self.doc.apply(o)
                 return None
-            r = self.doc.apply(op, span)
         else:
-            before = self.doc.undo_label
-            r = self.doc.apply(op)
+            with self._earlier_only():
+                before = self.doc.undo_label
+                r = self.doc.apply(op)
             if r.applied and isinstance(op, Undo):
                 self._actions.append(f"Undid: {before}")
         if r.applied and not isinstance(op, Undo):
-            self._actions.append(self.doc.undo_label or "Changed text")
+            with self._earlier_only():
+                self._actions.append(self.doc.undo_label or "Changed text")
         if r.notice:
             await self._notice(r.notice)
         return r.highlight
