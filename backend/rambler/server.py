@@ -17,6 +17,7 @@ from .problems import MISSING_KEY, classify
 from .processor import ContentProcessor
 from .rooms.api import room_routes
 from .rooms.manager import RoomManager
+from .rooms.socket import room_socket, same_origin
 from .rooms.store import RoomStore
 from .runs import Run
 from .session import Session
@@ -77,6 +78,7 @@ def create_app(asr_factory: Callable[[], ASRAdapter] | None = None,
     app = FastAPI(title="Rambler", lifespan=lifespan)
     app.state.rooms = rooms
     app.include_router(room_routes(rooms, s.public_url if public_url is None else public_url, missing_key))
+    app.include_router(room_socket(rooms, missing_key))
 
     @app.get("/usage")
     def usage() -> dict:
@@ -85,6 +87,9 @@ def create_app(asr_factory: Callable[[], ASRAdapter] | None = None,
     @app.websocket("/ws")
     async def ws_endpoint(ws: WebSocket) -> None:
         await ws.accept()
+        if not same_origin(ws):
+            await ws.close(4403)
+            return
         send_lock = asyncio.Lock()
 
         async def send(msg: dict) -> None:

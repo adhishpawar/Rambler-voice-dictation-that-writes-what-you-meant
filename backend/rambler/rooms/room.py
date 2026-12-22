@@ -112,6 +112,10 @@ class Room:
             p.update(changes)
             self._send_people()
 
+    def is_muted(self, participant_id: int) -> bool:
+        p = self._people.get(participant_id)
+        return p is None or p["muted"]
+
     def people(self) -> list[dict]:
         talking = {m.participant_id for m in self._by_utt.values()}
         return [{"id": p["id"], "name": p["name"], "colour": p["colour"], "delay_s": p["delay_s"],

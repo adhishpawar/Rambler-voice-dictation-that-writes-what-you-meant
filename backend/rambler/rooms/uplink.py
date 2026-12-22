@@ -106,6 +106,10 @@ class Speaker:
         self.room.set_person(self.id, delay_s=lag if kind == AUDIO and lag >= 3 else 0)
 
     @property
+    def stream(self) -> int | None:
+        return self._stream
+
+    @property
     def acks(self) -> dict:
         return {"received": self._received, "saved": self._saved()}
 
