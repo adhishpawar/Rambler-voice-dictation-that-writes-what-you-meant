@@ -162,9 +162,9 @@ class RoomStore:
     def last_seq(self, room_id: int) -> int:
         return self._db.execute("SELECT COALESCE(MAX(seq), 0) FROM event WHERE room_id=?", (room_id,)).fetchone()[0]
 
-    def rooms_for_device(self, device_hash: str | None) -> list[dict]:
-        """Newest first. None lists every session. `is_host` says whether this device created it."""
-        where = "" if device_hash is None else \
+    def rooms_for_device(self, device_hash: str, everyone: bool = False) -> list[dict]:
+        """Newest first. `everyone` lists every session. `is_host` says whether this device created it."""
+        where = "" if everyone else \
             "WHERE EXISTS (SELECT 1 FROM participant p WHERE p.room_id=room.id AND p.device_hash=:device)"
         rows = self._db.execute(
             "SELECT id, title, created_at, ended_at, EXISTS (SELECT 1 FROM participant p WHERE p.room_id=room.id "

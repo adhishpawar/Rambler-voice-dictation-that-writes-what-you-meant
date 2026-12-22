@@ -102,7 +102,7 @@ def test_history_by_device(store):
     b = store.create_room("Other", "0002", 3)
     store.add_participant(b, "Bo", "mint", "t2", "dev2", True, 3)
     assert [r["id"] for r in store.rooms_for_device("dev")] == [a]
-    assert [r["id"] for r in store.rooms_for_device(None)] == [b, a]
+    assert [r["id"] for r in store.rooms_for_device("dev", everyone=True)] == [b, a]
     assert store.rooms_for_device("dev")[0]["people"] == ["Ann"]
 
 

@@ -5,6 +5,7 @@ requires-python = ">=3.11"
 dependencies = [
   "fastapi", "uvicorn[standard]", "pydantic>=2", "pydantic-settings",
   "google-genai", "rapidfuzz", "jellyfish", "numpy", "websockets",
+  "tzdata; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]

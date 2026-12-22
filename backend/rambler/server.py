@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -13,6 +15,9 @@ from .asr_base import ASRAdapter
 from .config import get_settings
 from .problems import MISSING_KEY, classify
 from .processor import ContentProcessor
+from .rooms.api import room_routes
+from .rooms.manager import RoomManager
+from .rooms.store import RoomStore
 from .runs import Run
 from .session import Session
 from .speech import SpeechEvent, SpeechPipeline
@@ -22,12 +27,12 @@ from .vad import VAD, EnergyVAD
 log = logging.getLogger("rambler.server")
 
 
-def _make_default_asr(tracker: UsageTracker) -> Callable[[], ASRAdapter]:
+def _make_default_asr(tracker: UsageTracker, **options) -> Callable[[], ASRAdapter]:
     def make() -> ASRAdapter:
         s = get_settings()
         if s.asr_backend == "gemini_live":
             from .asr_gemini import make_gemini_asr
-            return make_gemini_asr(s.gemini_api_key, s.live_model, tracker)
+            return make_gemini_asr(s.gemini_api_key, s.live_model, tracker, **options)
         if s.asr_backend == "whisper":
             from .asr_whisper import WhisperRemoteASR
             return WhisperRemoteASR(s.whisper_url)
@@ -46,16 +51,32 @@ def _make_default_processor(tracker: UsageTracker) -> Callable[[], ContentProces
 def create_app(asr_factory: Callable[[], ASRAdapter] | None = None,
                processor_factory: Callable[[], ContentProcessor] | None = None,
                vad_factory: Callable[[], VAD] = EnergyVAD,
-               tracker: UsageTracker | None = None) -> FastAPI:
+               tracker: UsageTracker | None = None,
+               room_asr_factory: Callable[[], ASRAdapter] | None = None,
+               db_path: str | Path | None = None, public_url: str | None = None,
+               now: Callable[[], int] = lambda: time.time_ns() // 1_000_000) -> FastAPI:
     s = get_settings()
     tracker = tracker or UsageTracker(s.usage_log, json.loads(s.prices_json) if s.prices_json else None)
     needs_key = processor_factory is None or (asr_factory is None and s.asr_backend == "gemini_live")
     missing_key = needs_key and not s.gemini_api_key
     if missing_key:
         log.warning("GEMINI_API_KEY is not set: dictation is disabled until it is added to .env")
+    # In a shared session nothing may be lost, so it waits longer for a slow connection than solo dictation does.
+    room_asr_factory = room_asr_factory or asr_factory or _make_default_asr(
+        tracker, finalize_timeout_s=20.0, retry_final=True, max_retries=10, backoff_s=0.5, buffer_cap_s=31.0)
     asr_factory = asr_factory or _make_default_asr(tracker)
     processor_factory = processor_factory or _make_default_processor(tracker)
-    app = FastAPI(title="Rambler")
+    rooms = RoomManager(RoomStore(db_path or s.db_path), processor_factory, room_asr_factory, vad_factory, tracker, now)
+
+    @contextlib.asynccontextmanager
+    async def lifespan(_: FastAPI):
+        await rooms.start()
+        yield
+        await rooms.close()
+
+    app = FastAPI(title="Rambler", lifespan=lifespan)
+    app.state.rooms = rooms
+    app.include_router(room_routes(rooms, s.public_url if public_url is None else public_url, missing_key))
 
     @app.get("/usage")
     def usage() -> dict:
