@@ -24,6 +24,10 @@ class Settings(BaseSettings):
     usage_log: str = "usage.jsonl"
     usd_inr: float | None = None          # rupees per dollar; unset = no INR figures
 
+    # shared sessions
+    db_path: str = "data/rambler.db"
+    public_url: str = ""                  # address other devices use, e.g. https://192.168.1.20:8443
+
 
 @lru_cache
 def get_settings() -> Settings:

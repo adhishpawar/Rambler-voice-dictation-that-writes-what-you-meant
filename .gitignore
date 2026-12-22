@@ -8,3 +8,5 @@ usage.jsonl
 eval/last_run.json
 scripts/wavs/
 docs/
+/data/
+/certs/
