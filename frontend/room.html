@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="dark" />
+    <title>Shared session - Rambler</title>
+  </head>
+  <body>
+    <main id="notice-view" class="page narrow" hidden>
+      <section class="panel"><strong id="notice-title"></strong><p id="notice-text" class="hint"></p><div id="notice-actions" class="actions"></div></section>
+    </main>
+
+    <main id="join-view" class="page narrow" hidden>
+      <form id="join" class="panel">
+        <h2>Join a session</h2>
+        <label>Code<input id="code" class="code" inputmode="numeric" autocomplete="off" maxlength="7" placeholder="0000" required /></label>
+        <label>Your name<input id="name" maxlength="30" autocomplete="nickname" required /></label>
+        <div class="mic-test"><button type="button" id="test">Test microphone</button><div class="meter"><span id="meter"></span></div></div>
+        <p id="test-note" class="hint"></p>
+        <p class="hint">What you say is transcribed and saved for everyone here. You join muted.</p>
+        <p id="join-error" class="error" role="alert"></p>
+        <button class="primary">Join session</button>
+        <a class="hint" href="/">Back to home</a>
+      </form>
+    </main>
+
+    <div id="live-view" class="room" hidden>
+      <header class="room-top">
+        <a class="mark" href="/" aria-label="Home"></a>
+        <div class="room-title"><strong id="title"></strong><span id="sub" class="hint"></span></div>
+        <div class="actions push live-only">
+          <button id="people-toggle" class="phone-only" aria-expanded="false">People</button>
+          <button id="invite">Invite</button>
+          <button id="leave">Leave</button>
+          <button id="end" class="danger" hidden>End session</button>
+        </div>
+        <div class="actions push ended-only">
+          <button id="copy">Copy text</button><button id="save-txt">Download text</button><button id="save-json">Download JSON</button>
+          <a class="button" href="/">Home</a>
+        </div>
+      </header>
+      <div id="banner" class="problem" role="alert" hidden><div><strong id="banner-title"></strong><span id="banner-hint"></span></div><button id="banner-close" aria-label="Dismiss">✕</button></div>
+      <section class="chat-wrap">
+        <ol id="chat" class="chat" aria-label="Transcript"></ol>
+        <button id="jump" class="jump" hidden>Jump to latest</button>
+      </section>
+      <aside id="people-panel" class="panel people-panel"><h2>People</h2><ul id="people" class="people"></ul><p id="cost" class="hint"></p></aside>
+      <footer class="room-bar live-only"><p id="mic-note" class="hint" role="status"></p><button id="mute" class="primary" aria-pressed="false"></button></footer>
+    </div>
+
+    <dialog id="invite-box" class="panel confirm">
+      <h2>Invite</h2>
+      <p class="big-code" id="invite-code"></p>
+      <canvas id="qr" hidden aria-label="QR code of the invite link"></canvas>
+      <p id="invite-link" class="hint link"></p>
+      <div class="actions"><button id="copy-link">Copy link</button><button id="invite-close">Close</button></div>
+    </dialog>
+    <div id="toast" class="toast" role="status"></div>
+    <script type="module" src="/src/room.ts"></script>
+  </body>
+</html>

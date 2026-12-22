@@ -1,14 +1,14 @@
 import "./style.css";
-import workletUrl from "./audio-worklet.js?url";
+import { $, showToast } from "./dom";
+import { level, type Mic, startMic } from "./mic";
 import { Orb, type OrbState } from "./orb";
 import { addActivity, buildGuide, clearActivity, clock, inr, renderUsage, usd } from "./panels";
 import type { ClientMsg, DocMsg, ProblemMsg, ServerMsg, StatusValue, UsageMsg } from "./protocol";
 
-const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const docEl = $("doc"), partialEl = $("partial");
 const dictateBtn = $<HTMLButtonElement>("dictate"), dictateLabel = $("dictate-label");
 const undoBtn = $<HTMLButtonElement>("undo"), copyBtn = $<HTMLButtonElement>("copy");
-const statusPill = $("status"), statusLabel = $("status-label"), caption = $("orb-caption"), toast = $("toast");
+const statusPill = $("status"), statusLabel = $("status-label"), caption = $("orb-caption");
 const runTime = $("run-time"), runCount = $("run-count"), runCost = $("run-cost"), runState = $("run-state");
 const usageTable = $<HTMLTableElement>("usage-table"), usageSummary = $("usage-summary"), usageNote = $("usage-note");
 const activity = $("activity");
@@ -19,8 +19,7 @@ const orb = new Orb($<HTMLCanvasElement>("orb"));
 const flashCommand = buildGuide($("guide"));
 
 let ws: WebSocket | null = null;
-let ctx: AudioContext | null = null;
-let stream: MediaStream | null = null;
+let mic: Mic | null = null;
 let dictating = false;
 let docText = "";
 let serverStatus: StatusValue | "offline" = "offline";
@@ -160,21 +159,10 @@ function setStatus(v: StatusValue | "offline", detail = "") {
 }
 setInterval(paintStatus, 150);
 
-let toastTimer: number | undefined;
-function showToast(text: string) {
-  toast.textContent = text;
-  toast.classList.add("show");
-  clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => toast.classList.remove("show"), 2400);
-}
-
 // ---- microphone -----------------------------------------------------------
 function onFrame(buf: ArrayBuffer) {
   if (!dictating) return;
-  const pcm = new Int16Array(buf);
-  let sum = 0;
-  for (const v of pcm) sum += v * v;
-  const rms = Math.sqrt(sum / (pcm.length || 1)) / 32768;
+  const rms = level(buf);
   orb.pushLevel(rms);
   if (rms > 0.015) lastVoice = performance.now();
   if (ws?.readyState === WebSocket.OPEN) ws.send(buf);
@@ -184,16 +172,8 @@ async function startDictation() {
   if (!blocked) hideProblem();
   dictateBtn.disabled = true;
   try {
-    stream = await navigator.mediaDevices.getUserMedia({
-      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
-    });
-    ctx = new AudioContext({ latencyHint: "interactive" });
-    await ctx.audioWorklet.addModule(workletUrl);
-    const node = new AudioWorkletNode(ctx, "pcm-capture");
-    node.port.onmessage = (e: MessageEvent<ArrayBuffer>) => onFrame(e.data);
-    ctx.createMediaStreamSource(stream).connect(node);
+    mic = await startMic(onFrame);
   } catch {
-    stream?.getTracks().forEach((t) => t.stop());
     showToast("Microphone unavailable or access denied");
     return;
   } finally {
@@ -210,9 +190,8 @@ async function startDictation() {
 function stopDictation(notify = true) {
   dictating = false;
   if (notify) send({ type: "stop" });
-  stream?.getTracks().forEach((t) => t.stop());
-  void ctx?.close();
-  stream = null; ctx = null;
+  mic?.stop();
+  mic = null;
   dictateLabel.textContent = "Dictate";
   dictateBtn.classList.remove("on");
   paintStatus();

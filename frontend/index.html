@@ -7,48 +7,31 @@
     <title>Rambler</title>
   </head>
   <body>
-    <div class="shell">
+    <div class="page">
       <header class="top">
         <div class="brand"><span class="mark" aria-hidden="true"></span><div><h1>RAMBLER</h1><p>speak it, mean it</p></div></div>
-        <div id="status" class="status" role="status"><span class="dot"></span><span id="status-label">offline</span></div>
-        <dl class="stats">
-          <div><dt>Run time</dt><dd id="run-time">00:00</dd></div>
-          <div><dt>Utterances</dt><dd id="run-count">0</dd></div>
-          <div><dt>Run cost</dt><dd id="run-cost">$0.0000 · ₹ --</dd></div>
-        </dl>
+        <a class="button push" href="/dictate.html">Dictate alone</a>
       </header>
-
-      <aside class="panel guide-panel">
-        <h2>Voice commands</h2>
-        <ul id="guide" class="guide"></ul>
-        <p class="hint">Spoken punctuation works too: “comma”, “colon”, “full stop”.</p>
-      </aside>
-
-      <main class="stage">
-        <div class="orb-wrap">
-          <div id="problem" class="problem" role="alert" hidden><div><strong id="problem-title"></strong><span id="problem-hint"></span></div><button id="problem-close" aria-label="Dismiss">✕</button></div><canvas id="orb" aria-hidden="true"></canvas><p id="orb-caption" class="caption"></p></div>
-        <section id="editor" class="editor" aria-live="polite" aria-label="Dictated text"><span id="doc"></span><span id="partial" class="partial"></span></section>
-        <div class="bar">
-          <button id="dictate" class="primary"><span class="rec" aria-hidden="true"></span><span id="dictate-label">Dictate</span></button>
-          <button id="undo" disabled>↶ Undo</button>
-          <button id="copy">Copy text</button>
-        </div>
+      <main class="home">
+        <form id="join" class="panel">
+          <h2>Join with a code</h2>
+          <label>Code<input id="code" class="code" inputmode="numeric" autocomplete="off" maxlength="7" placeholder="0000" required /></label>
+          <label>Your name<input id="join-name" maxlength="30" autocomplete="nickname" required /></label>
+          <p id="join-error" class="error" role="alert"></p>
+          <button class="primary">Join session</button>
+        </form>
+        <form id="create" class="panel">
+          <h2>Create a session</h2>
+          <label>Title<input id="title" maxlength="80" autocomplete="off" placeholder="Release planning" /></label>
+          <label>Your name<input id="create-name" maxlength="30" autocomplete="nickname" required /></label>
+          <p id="create-error" class="error" role="alert"></p>
+          <button class="primary">Create session</button>
+        </form>
+        <section class="panel"><h2>Live sessions</h2><ul id="live" class="rooms"></ul></section>
+        <section class="panel"><h2>Past sessions</h2><ul id="past" class="rooms"></ul></section>
       </main>
-
-      <aside class="side">
-        <section class="panel">
-          <h2>This run <span id="run-state" class="chip">waiting</span></h2>
-          <div class="table-wrap"><table id="usage-table"></table></div>
-          <p id="usage-summary" class="summary">Press Dictate to start a run. Tokens and cost appear here.</p>
-          <p id="usage-note" class="hint"></p>
-        </section>
-        <section class="panel grow">
-          <h2>Activity</h2>
-          <ul id="activity" class="activity"></ul>
-        </section>
-      </aside>
     </div>
     <div id="toast" class="toast" role="status"></div>
-    <script type="module" src="/src/main.ts"></script>
+    <script type="module" src="/src/home.ts"></script>
   </body>
 </html>

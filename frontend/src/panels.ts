@@ -1,16 +1,7 @@
 // Side panels: command guide, usage table + summary, activity timeline.
 // Everything from the server is inserted with textContent, never as HTML.
 import type { ActivityMsg, UsageMsg } from "./protocol";
-
-type Attrs = { class?: string; title?: string };
-
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Attrs = {}, ...kids: (Node | string)[]) {
-  const node = document.createElement(tag);
-  if (attrs.class) node.className = attrs.class;
-  if (attrs.title) node.title = attrs.title;
-  node.append(...kids);
-  return node;
-}
+import { el } from "./dom";
 
 export const usd = (v: number) => "$" + v.toFixed(4);
 export const inr = (v: number | null) => (v === null ? "₹ --" : "₹" + v.toFixed(2));

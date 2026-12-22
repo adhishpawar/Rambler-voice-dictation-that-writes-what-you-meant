@@ -1,0 +1,87 @@
+/* Home and shared-session pages. Colours come from style.css. */
+[hidden] { display: none !important; }
+.page { position: relative; max-width: 1080px; margin: 0 auto; padding: 18px; display: grid; gap: 18px; }
+.page.narrow { max-width: 440px; min-height: 100vh; align-content: center; }
+.page > .top { grid-area: auto; }
+.push { margin-left: auto; }
+.home { display: grid; gap: 14px; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+a { color: var(--cyan); }
+a.button { font-size: 14px; color: var(--ink); text-decoration: none; background: var(--panel); border: 1px solid var(--line); border-radius: 99px; padding: 12px 22px; }
+a.button:hover { border-color: var(--line-hi); }
+a:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+label { display: grid; gap: 6px; font-size: 12.5px; color: var(--muted); }
+input, textarea { font: inherit; font-size: 16px; color: var(--ink); background: rgba(0, 0, 0, .3); border: 1px solid var(--line); border-radius: 10px; padding: 11px 13px; width: 100%; }
+input.code { font: 600 26px var(--mono); letter-spacing: .5em; text-align: center; padding-left: calc(13px + .5em); }
+form .primary { justify-content: center; }
+.error { font-size: 13px; color: var(--amber); line-height: 1.5; }
+.error:empty, .hint:empty { display: none; }
+.rooms, .people { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.rooms li { display: flex; align-items: center; gap: 12px; justify-content: space-between; padding: 10px 0; border-top: 1px solid var(--line); }
+.rooms li:first-child { border-top: 0; }
+.rooms li > div:first-child { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
+.actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.rooms .actions { flex: none; }
+.actions button, .actions a.button { padding: 8px 15px; font-size: 13px; }
+button.danger { border-color: rgba(255, 93, 108, .5); color: #ff9aa4; }
+.confirm { color: var(--ink); background: #101732; max-width: 400px; width: calc(100vw - 32px); }
+.confirm:not([open]) { display: none; }
+.confirm::backdrop { background: rgba(3, 5, 12, .7); }
+.confirm .actions { justify-content: flex-end; }
+.big-code { font: 600 52px var(--mono); letter-spacing: .22em; text-align: center; padding-left: .22em; color: var(--cyan); }
+#qr { width: 200px; height: 200px; justify-self: center; align-self: center; border-radius: 8px; image-rendering: pixelated; }
+.link { overflow-wrap: anywhere; text-align: center; }
+.mic-test { display: flex; align-items: center; gap: 12px; }
+.mic-test button { padding: 8px 15px; font-size: 13px; }
+.meter { flex: 1; height: 8px; border-radius: 4px; background: rgba(0, 0, 0, .35); overflow: hidden; }
+.meter span { display: block; height: 100%; width: 0; background: var(--mint); }
+
+.room { position: relative; height: 100dvh; display: grid; gap: 12px; padding: 14px; grid-template: "top top" auto "banner banner" auto "chat people" minmax(0, 1fr) "bar people" auto / minmax(0, 1fr) 260px; }
+.room-top { grid-area: top; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.room-title { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.room .problem { grid-area: banner; }
+.chat-wrap { grid-area: chat; position: relative; min-height: 0; border: 1px solid var(--line); border-radius: 16px; background: var(--panel); }
+.chat-wrap.empty::after { content: "What everyone says appears here."; position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font-size: 14px; }
+.ended .chat-wrap.empty::after { content: "Nobody said anything in this session."; }
+.chat { list-style: none; margin: 0; padding: 18px 22px; height: 100%; overflow: auto; }
+.line { --who: var(--muted); padding-top: 14px; }
+.line.same { padding-top: 3px; }
+.line.same .who b { display: none; }
+[data-colour="cyan"] { --who: var(--cyan); } [data-colour="violet"] { --who: #b3a0ff; } [data-colour="mint"] { --who: var(--mint); }
+.who { display: flex; align-items: baseline; gap: 10px; min-height: 18px; }
+.who b { color: var(--who); font-size: 14px; }
+.who time { font: 11px var(--mono); color: var(--muted); }
+.tools { display: flex; gap: 4px; }
+.tools button { padding: 1px 8px; font-size: 11px; color: var(--muted); background: none; border-color: transparent; }
+.tools button:hover { color: var(--ink); }
+@media (hover: hover) { .tools { opacity: 0; } .line:hover .tools, .tools:focus-within { opacity: 1; } }
+.line p { font-size: 16.5px; line-height: 1.55; overflow-wrap: anywhere; white-space: pre-wrap; }
+.line p.original { font-size: 13px; border-left: 2px solid var(--line); padding-left: 10px; }
+.line em { color: var(--amber); font-size: 13.5px; font-style: normal; }
+.edit { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; }
+.edit textarea { flex: 1 1 260px; min-height: 60px; }
+.edit button { padding: 8px 15px; font-size: 13px; }
+.jump { position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); background: #1a2348; padding: 8px 16px; font-size: 13px; }
+.jump:active:not(:disabled) { transform: translateX(-50%); }
+.people-panel { grid-area: people; overflow: auto; }
+.people li { display: flex; align-items: center; gap: 9px; font-size: 14px; padding: 6px 0; overflow-wrap: anywhere; }
+.person-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--who, var(--muted)); flex: none; }
+.state { margin-left: auto; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.state[data-state="speaking"] { color: var(--mint); }
+.state[data-state="delayed"] { color: var(--amber); }
+.room-bar { grid-area: bar; display: flex; align-items: center; justify-content: center; gap: 16px; }
+.room-bar .primary { min-width: 170px; justify-content: center; }
+.room:not(.ended) .ended-only, .room.ended .live-only { display: none; }
+.phone-only { display: none; }
+
+@media (max-width: 700px) {
+  .home { grid-template-columns: minmax(0, 1fr); }
+  .rooms li { flex-wrap: wrap; }
+  .room { gap: 8px; padding: 8px; grid-template: "top" auto "banner" auto "people" auto "chat" minmax(0, 1fr) "bar" auto / minmax(0, 1fr); }
+  .room-top .actions { margin-left: 0; width: 100%; }
+  .room-top .actions button, .room-top .actions a.button { padding: 8px 12px; font-size: 12.5px; }
+  .phone-only { display: inline-block; }
+  .room:not(.ended) .people-panel:not(.open) { display: none; }
+  .chat { padding: 10px 14px; }
+  .room-bar { flex-direction: column; gap: 6px; padding-bottom: env(safe-area-inset-bottom); }
+  .room-bar .primary { width: 100%; padding: 16px; }
+}
