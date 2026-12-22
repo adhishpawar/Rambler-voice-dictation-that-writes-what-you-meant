@@ -156,7 +156,10 @@ class GeminiLiveASR:
 
     async def _start_utterance(self) -> None:
         if time.monotonic() - self._opened_at >= self.session_max_s and not self._awaiting_final:
-            await self._reopen_quietly()            # Live sessions last ~10 min; renew between utterances
+            try:
+                await self._reopen_quietly()        # Live sessions last ~10 min; renew between utterances
+            except Exception as e:                  # noqa: BLE001 - keep the old one; recovery follows if it is dead
+                log.warning("could not renew the Live session: %s", e)
         self._utt_audio.clear(); self._pending.clear(); self._parts.clear()
         self._last_interim, self._usage = "", None
         self._in_utt, self._awaiting_final = True, False

@@ -400,3 +400,13 @@ async def test_silent_done_is_complete():
     asr, finals, _, reader = await finals_after_one_utterance(tr, wait=0.1, finalize_timeout_s=0.5, retry_final=True)
     assert [(f.text, f.complete) for f in finals] == [("", True)]
     reader.cancel(); await asr.close()
+
+
+async def test_failed_renewal_keeps_the_utterance():
+    first = FakeTransport(on_end=[("final_part", "Still here."), ("done",)])
+    asr = GeminiLiveASR(Factory(first), backoff_s=0.01, finalize_timeout_s=0.2, session_max_s=0)
+    await asr.connect()
+    finals, _, reader = collect(asr)
+    await say(asr); await asr.activity_end(); await asyncio.sleep(0.05)        # renewal fails: no transport left
+    assert finals == ["Still here."]
+    reader.cancel(); await asr.close()
