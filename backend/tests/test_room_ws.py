@@ -311,7 +311,9 @@ def test_one_failing_speech_service_does_not_hold_up_housekeeping(c, pair):
         async def connect(self): raise OSError("no route")
     sp = c.manager.live[a.room.id].speakers[a.welcome["me"]["id"]]
     sp._pipe._asr, sp._retry_s = Down(), 0.1
-    a.speak(); a.sync(); a.close(); b.sync()
+    a.speak(); a.sync(); a.close()
+    while {p["name"]: p["state"] for p in b.wait("people")["people"]}["Ann"] != "offline":
+        pass
     c.world.time += 121_000
     began = time.monotonic()
     c.portal.call(c.manager.tick)

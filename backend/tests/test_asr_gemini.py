@@ -454,3 +454,15 @@ async def test_words_heard_live_are_worth_the_long_wait():
                                                               quiet_s=0.1, retry_final=True)
     assert [(f.text, f.complete) for f in finals] == [("Hello there.", True)]
     reader.cancel(); await asr.close()
+
+
+async def test_live_words_are_used_when_the_final_text_never_comes():
+    first, second = Confirming(), Confirming(on_end=[("final_part", "Next."), ("done",)])
+    first.push(("interim", "another pair of headphones"))
+    asr, finals, events, reader = await finals_after_one_utterance(first, second, wait=0.4, finalize_timeout_s=20,
+                                                                   quiet_s=0.1, words_s=0.2, retry_final=True)
+    assert [(f.text, f.complete) for f in finals] == [("another pair of headphones", True)]
+    reply(first, "Another pair of headphones.")                 # far too late: must not reach the next utterance
+    await say(asr); await asr.activity_end(); await asyncio.sleep(0.1)
+    assert [e.text for e in events if e.kind == "final"] == ["another pair of headphones", "Next."]
+    reader.cancel(); await asr.close()

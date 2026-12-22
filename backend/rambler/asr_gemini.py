@@ -11,7 +11,8 @@ Server messages carry no utterance id, so only one utterance is on the wire at a
 while the previous one is still being transcribed is held back and sent once that transcript is in.
 
 Noise (a click, a breath, a fan) gets no answer at all, while real speech has interim text before it ends. So once
-Google has all the audio and not one word has come, waiting on would only hold up what is said next.
+Google has all the audio and not one word has come, waiting on would only hold up what is said next. Now and then
+the interim text comes but the final never does, not even when asked again; then the interim text is used.
 """
 from __future__ import annotations
 
@@ -79,9 +80,9 @@ class GeminiLiveASR:
                  tracker: UsageTracker | None = None, max_retries: int = 3, backoff_s: float = 0.2,
                  finalize_timeout_s: float = 3.0, chunk_ms: int = 100, session_max_s: float = 540.0,
                  buffer_cap_s: float = 30.0, grace_s: float = 0.15, settle_s: float = 0.5,
-                 retry_final: bool = False, quiet_s: float = 2.0):
+                 retry_final: bool = False, quiet_s: float = 2.0, words_s: float = 3.0):
         self._factory, self.model, self.tracker = transport_factory, model, tracker
-        self.grace_s, self.settle_s, self.quiet_s = grace_s, settle_s, quiet_s
+        self.grace_s, self.settle_s, self.quiet_s, self.words_s = grace_s, settle_s, quiet_s, words_s
         self.retry_final = retry_final          # ask again on a new connection when no transcript comes
         self._busy = False                      # an ended utterance is still waiting for its transcript
         self._held: collections.deque = collections.deque()      # (op, audio, context) said in the meantime
@@ -101,6 +102,7 @@ class GeminiLiveASR:
         self._pending = bytearray()             # audio not yet sent (batched to chunk_ms)
         self._parts: list[str] = []
         self._last_interim = ""
+        self._interim_at = 0.0
         self._usage: tuple[int, int] | None = None
         self._done = asyncio.Event()
         self._wake = asyncio.Event()
@@ -232,7 +234,7 @@ class GeminiLiveASR:
                 self._failures = 0
                 log.debug("live event %s", ev)
                 if kind == "interim":
-                    self._last_interim = clean_transcript(ev[1])
+                    self._last_interim, self._interim_at = clean_transcript(ev[1]), time.monotonic()
                     if (self._in_utt or self._awaiting_final) and not self._held:
                         await self._q.put(AsrEvent("partial", self._last_interim))
                 elif kind == "final_part":
@@ -260,7 +262,7 @@ class GeminiLiveASR:
         self._awaiting_final = False
         self._record_usage(text)
         await self._q.put(AsrEvent("final", text, complete=answered))
-        if not answered and self.retry_final:
+        if self.retry_final and (not answered or (text and not self._parts)):
             await self._ask_again()                 # an answer that still comes must not reach the next utterance
         elif not self._done.is_set() and (self._parts or not answered):     # let its trailing "done" pass first
             try:
@@ -296,10 +298,13 @@ class GeminiLiveASR:
                     checks.append(asyncio.create_task(self._delivery(asked)))
                 if heard_all is None and checks[-1].done():
                     heard_all = checks[-1].result()
-                if heard_all is not None and not self._parts and not self._last_interim \
-                        and time.monotonic() - heard_all >= self.quiet_s:
-                    log.info("no words in %.1f s of sound", len(self._utt_audio) / BYTES_PER_SEC)
-                    return True
+                if heard_all is not None and not self._parts:
+                    words = bool(self._last_interim)
+                    since = max(heard_all, self._interim_at) if words else heard_all
+                    if time.monotonic() - since >= (self.words_s if words else self.quiet_s):
+                        log.info("no final text for %.1f s of sound (live words: %s)",
+                                 len(self._utt_audio) / BYTES_PER_SEC, words)
+                        return True
                 remaining = self.finalize_timeout_s - (time.monotonic() - t0)
                 if remaining <= 0:
                     log.warning("no transcript within %.1fs", self.finalize_timeout_s)
