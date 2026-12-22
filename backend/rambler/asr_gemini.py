@@ -75,9 +75,11 @@ class GeminiLiveASR:
     def __init__(self, transport_factory: Callable[[], Awaitable[LiveTransport]], model: str = "",
                  tracker: UsageTracker | None = None, max_retries: int = 3, backoff_s: float = 0.2,
                  finalize_timeout_s: float = 3.0, chunk_ms: int = 100, session_max_s: float = 540.0,
-                 buffer_cap_s: float = 30.0, grace_s: float = 0.15, settle_s: float = 0.5):
+                 buffer_cap_s: float = 30.0, grace_s: float = 0.15, settle_s: float = 0.5,
+                 retry_final: bool = False):
         self._factory, self.model, self.tracker = transport_factory, model, tracker
         self.grace_s, self.settle_s = grace_s, settle_s
+        self.retry_final = retry_final          # ask again on a new connection when no transcript comes
         self._busy = False                      # an ended utterance is still waiting for its transcript
         self._held: collections.deque = collections.deque()      # (op, audio, context) said in the meantime
         self._turn_lock = asyncio.Lock()
@@ -244,8 +246,39 @@ class GeminiLiveASR:
             await self._recover(tr, cause)
 
     async def _finalize(self) -> None:
-        """Emit the final once `generation_complete` arrives, or `grace_s` after the last transcript part
-        (the done event can trail the transcript by ~300 ms), or at the overall timeout."""
+        """Emit the final of the utterance that just ended, then let the next one start."""
+        answered = await self._transcript_arrived()
+        if not answered and self.retry_final and await self._ask_again():
+            answered = await self._transcript_arrived()
+        text = reconcile(self._last_interim.strip(), " ".join(p for p in self._parts if p).strip())
+        self._awaiting_final = False
+        self._record_usage(text)
+        await self._q.put(AsrEvent("final", text, complete=answered))
+        if not answered and self.retry_final:
+            await self._ask_again()                 # an answer that still comes must not reach the next utterance
+        elif not self._done.is_set():               # let its trailing "done" pass before the next one starts
+            try:
+                await asyncio.wait_for(self._done.wait(), self.settle_s)
+            except asyncio.TimeoutError:
+                pass
+        await self._release()
+
+    async def _ask_again(self) -> bool:
+        """Move to a new connection; if a transcript is still awaited, send its audio once more."""
+        async with self._recover_lock:
+            if self._closed:
+                return False
+            try:
+                await self._reopen_quietly()
+                await self._replay()
+                return True
+            except Exception as e:                  # noqa: BLE001 - the next send runs the normal recovery
+                log.warning("asking again for a transcript failed: %s", e)
+                return False
+
+    async def _transcript_arrived(self) -> bool:
+        """Wait for `generation_complete`, or `grace_s` after the last transcript part (the done event can
+        trail the transcript by ~300 ms). False if nothing came within the overall timeout."""
         t0 = time.monotonic()
         while True:
             remaining = self.finalize_timeout_s - (time.monotonic() - t0)
@@ -261,16 +294,7 @@ class GeminiLiveASR:
             self._wake.clear()
             if self._done.is_set():
                 break
-        text = reconcile(self._last_interim.strip(), " ".join(p for p in self._parts if p).strip())
-        self._awaiting_final = False
-        self._record_usage(text)
-        await self._q.put(AsrEvent("final", text))
-        if not self._done.is_set():                 # let its trailing "done" pass before the next one starts
-            try:
-                await asyncio.wait_for(self._done.wait(), self.settle_s)
-            except asyncio.TimeoutError:
-                pass
-        await self._release()
+        return bool(self._parts) or self._done.is_set()
 
     def _record_usage(self, text: str) -> None:
         if not self.tracker:
@@ -377,5 +401,7 @@ def map_message(msg) -> list[tuple]:
     return out
 
 
-def make_gemini_asr(api_key: str, model: str, tracker: UsageTracker | None = None) -> GeminiLiveASR:
-    return GeminiLiveASR(lambda: GenaiLiveTransport.open(api_key, model), model=model, tracker=tracker)
+def make_gemini_asr(api_key: str, model: str, tracker: UsageTracker | None = None, **options) -> GeminiLiveASR:
+    """`options` are GeminiLiveASR's timing settings."""
+    return GeminiLiveASR(lambda: GenaiLiveTransport.open(api_key, model), model=model, tracker=tracker,
+                         **options)

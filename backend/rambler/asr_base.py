@@ -13,6 +13,7 @@ class AsrEvent:
     kind: Literal["partial", "final", "status"]
     text: str            # partial/final: transcript; status: "reconnecting" | "error"
     problem: Problem | None = field(default=None, compare=False)      # why, for status "error"
+    complete: bool = field(default=True, compare=False)     # final: False if (some of) the words never arrived
 
 
 class ASRAdapter(Protocol):

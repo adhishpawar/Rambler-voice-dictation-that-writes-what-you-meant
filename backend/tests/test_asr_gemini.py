@@ -334,3 +334,69 @@ async def test_held_utterance_cost_goes_to_its_own_owner(tmp_path):
     reply(tr, "SECOND."); await asyncio.sleep(0.3)
     assert (len(first.rows), len(second.rows)) == (1, 1)
     reader.cancel(); await asr.close()
+
+
+# ---- slow links: a transcript that comes late, or not at all ------------------------------------
+async def finals_after_one_utterance(*transports, wait, answer=None, **kw):
+    asr = GeminiLiveASR(Factory(*transports), backoff_s=0.01, **kw)
+    await asr.connect()
+    _, events, reader = collect(asr)
+    await say(asr); await asr.activity_end()
+    if answer:
+        await answer()
+    await asyncio.sleep(wait)
+    return asr, [e for e in events if e.kind == "final"], events, reader
+
+
+async def test_late_transcript_within_room_limit_is_kept():
+    tr = FakeTransport()
+
+    async def answer():
+        await asyncio.sleep(0.3); reply(tr, "Late but here.")
+    asr, finals, _, reader = await finals_after_one_utterance(tr, wait=0.1, answer=answer, finalize_timeout_s=1.0,
+                                                              retry_final=True)
+    assert [(f.text, f.complete) for f in finals] == [("Late but here.", True)]
+    reader.cancel(); await asr.close()
+
+
+async def test_timeout_retries_once_on_a_new_connection():
+    first, second = FakeTransport(), FakeTransport(on_end=[("final_part", "Recovered."), ("done",)])
+    asr, finals, _, reader = await finals_after_one_utterance(first, second, wait=0.4, finalize_timeout_s=0.1,
+                                                              retry_final=True)
+    assert [(f.text, f.complete) for f in finals] == [("Recovered.", True)]
+    assert first.closed and sum(second.sent) == 4 * len(FRAME)
+    reader.cancel(); await asr.close()
+
+
+async def test_second_timeout_is_reported_incomplete():
+    asr, finals, events, reader = await finals_after_one_utterance(
+        FakeTransport(), FakeTransport(), FakeTransport(), wait=0.5, finalize_timeout_s=0.1, retry_final=True)
+    assert [(f.text, f.complete) for f in finals] == [("", False)]
+    assert not any(e.text == "error" for e in events)
+    reader.cancel(); await asr.close()
+
+
+async def test_retry_that_cannot_connect_is_reported_incomplete():
+    asr, finals, _, reader = await finals_after_one_utterance(FakeTransport(), wait=0.4, finalize_timeout_s=0.1,
+                                                              retry_final=True)
+    assert [(f.text, f.complete) for f in finals] == [("", False)]
+    reader.cancel(); await asr.close()
+
+
+async def test_late_answer_from_old_connection_is_not_given_to_next_utterance():
+    old = [FakeTransport(), FakeTransport()]
+    new = FakeTransport(on_end=[("final_part", "Second."), ("done",)])
+    asr, finals, events, reader = await finals_after_one_utterance(*old, new, wait=0.5, finalize_timeout_s=0.1,
+                                                                   retry_final=True)
+    for tr in old:
+        reply(tr, "First, far too late.")
+    await say(asr); await asr.activity_end(); await asyncio.sleep(0.2)
+    assert [e.text for e in events if e.kind == "final"] == ["", "Second."]
+    reader.cancel(); await asr.close()
+
+
+async def test_silent_done_is_complete():
+    tr = FakeTransport(on_end=[("done",)])
+    asr, finals, _, reader = await finals_after_one_utterance(tr, wait=0.1, finalize_timeout_s=0.5, retry_final=True)
+    assert [(f.text, f.complete) for f in finals] == [("", True)]
+    reader.cancel(); await asr.close()
