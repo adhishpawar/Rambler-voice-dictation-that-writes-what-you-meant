@@ -99,7 +99,7 @@ class Room:
     # ---- people and devices ----------------------------------------------
     def add_person(self, p: dict) -> None:
         self._people[p["id"]] = {"id": p["id"], "name": p["name"], "colour": p["colour"], "connected": False,
-                                 "muted": True, "delay_s": 0}
+                                 "muted": True, "silent": False, "delay_s": 0}
         self._send_people()
 
     def remove_person(self, participant_id: int) -> None:
@@ -120,7 +120,7 @@ class Room:
         talking = {m.participant_id for m in self._by_utt.values()}
         return [{"id": p["id"], "name": p["name"], "colour": p["colour"], "delay_s": p["delay_s"],
                  "state": "offline" if not p["connected"] else "speaking" if p["id"] in talking
-                 else "muted" if p["muted"] else "listening"} for p in self._people.values()]
+                 else "muted" if p["muted"] else "silent" if p["silent"] else "listening"} for p in self._people.values()]
 
     def _send_people(self) -> None:
         self.broadcast({"type": "people", "people": self.people()})

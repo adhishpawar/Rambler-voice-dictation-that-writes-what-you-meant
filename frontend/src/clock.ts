@@ -6,7 +6,10 @@ export class ServerClock {
 
   /** Asked at t0, the server said serverMs, the answer came at t1. */
   sample(t0: number, serverMs: number, t1: number) {
-    this.samples.push({ offset: serverMs - (t0 + t1) / 2, trip: t1 - t0 });
+    const now = { offset: serverMs - (t0 + t1) / 2, trip: t1 - t0 };
+    // A sleeping device may stop its clock. Samples that disagree by more than their round trips allow are old.
+    this.samples = this.samples.filter((s) => Math.abs(s.offset - now.offset) <= (s.trip + now.trip) / 2 + 100);
+    this.samples.push(now);
     if (this.samples.length > 10) this.samples.shift();
   }
 

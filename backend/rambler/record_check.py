@@ -10,11 +10,14 @@ from .ops import InsertContent
 from .processor import ContentProcessor
 
 log = logging.getLogger("rambler.record")
-_WORD = re.compile(r"[^\W_]+(?:'[^\W_]+)*")
+# "-3" and "3", "5%" and "5", "1.5" and "1 5" differ, so signs, units and decimals count as words.
+_WORD = re.compile(r"\d+(?:\.\d+)+|[^\W_]+(?:'[^\W_]+)*|(?<!\w)-(?=\d)|[%\u00b0$\u20ac\u00a3\u20b9+<>=]")
+_SPOKEN = {"%": "percent", "\u00b0": "degrees", "-": "minus"}
 
 
 def _words(text: str) -> list[str]:
-    return _WORD.findall(normalize_numbers(strip_fillers(text.lower().replace("\u2019", "'"))))
+    text = strip_fillers(text).lower().replace("\u2019", "'").replace("\u2212", "-")
+    return [_SPOKEN.get(w, w) for w in _WORD.findall(normalize_numbers(text))]
 
 
 def same_words(source: str, output: str) -> bool:

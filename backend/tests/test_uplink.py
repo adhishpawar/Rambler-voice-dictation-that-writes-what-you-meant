@@ -241,3 +241,25 @@ async def test_counts_for_the_host(rig):
     await rig.send([32]); await rig.settle()
     s = rig.sp.stats()
     assert s["reconnects"] == 1 and s["missing_s"] == 2 and s["usd"] == 0
+
+
+async def test_unmuted_without_audio_is_shown(rig):
+    rig.room.set_person(rig.pid, connected=True, muted=False)
+    state = lambda: rig.room.people()[0]["state"]
+    await rig.send([0], QUIET); rig.sp.tick(); assert state() == "listening"
+    rig.time += 5_100; rig.sp.tick(); assert state() == "silent"
+    await rig.send([1], QUIET); assert state() == "listening"
+    rig.time += 5_100; rig.room.set_person(rig.pid, muted=True); rig.sp.tick(); assert state() == "muted"
+
+
+async def test_giving_up_shows_the_speech_that_was_still_waiting(rig):
+    class Stuck(FakeASR):
+        async def send_audio(self, pcm): await asyncio.Event().wait()
+    rig.use(Stuck)
+    for i in range(100):
+        rig.sp.receive(packet(i))
+    await asyncio.sleep(0.02)
+    await asyncio.wait_for(rig.sp.give_up(), 1); await rig.room.drain()
+    [gap] = [m for m in rig.store.messages(rig.id) if m.status == "gap"]
+    assert 8_000 <= gap.ended_at - gap.started_at <= 9_000
+    rig.sp.receive(packet(100)); await asyncio.wait_for(rig.sp.finish(), 1)         # nothing starts again

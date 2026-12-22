@@ -20,8 +20,8 @@ def normalize_command_text(s: str) -> str:
 
 
 def strip_fillers(s: str) -> str:
-    """Remove filler words, keeping case and other punctuation."""
-    s = _FILLER_RE.sub(" ", s)
+    """Remove filler words, keeping case and other punctuation. "ER" in capitals is a place, not a filler."""
+    s = _FILLER_RE.sub(lambda m: m.group(0) if m.group(0).isupper() else " ", s)
     s = re.sub(r"\s+([,.!?])", r"\1", s)
     return re.sub(r"[ \t]+", " ", s).strip()
 

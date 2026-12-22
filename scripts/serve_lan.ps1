@@ -38,7 +38,8 @@ if (-not ((Test-Path $cert) -and (Test-Path $key))) {
 
 $env:PUBLIC_URL = "https://${Address}:$Port"
 Write-Host ""
-Write-Host "Rambler:  $env:PUBLIC_URL     (use this address on this computer too; Ctrl+C stops it)"
+Write-Host "Rambler:  $env:PUBLIC_URL     (for every device; Ctrl+C stops it)"
+Write-Host "On this computer only, https://localhost:$Port can also open every past session."
 Write-Host ""
 Write-Host "First time only:"
 Write-Host " 1. Let devices on private networks reach it. In PowerShell as administrator:"
@@ -48,4 +49,4 @@ Write-Host "    iPhone: also switch it on in Settings > General > About > Certif
 Write-Host "    Never share rootCA-key.pem. Whoever has it can imitate any website to those devices."
 Write-Host ""
 # One worker: a live session is held in the memory of one process.
-& .venv\Scripts\python.exe -m uvicorn rambler.server:app --app-dir backend --host $Address --port $Port --ssl-certfile $cert --ssl-keyfile $key
+& .venv\Scripts\python.exe -m uvicorn rambler.server:app --app-dir backend --host 0.0.0.0 --port $Port --ssl-certfile $cert --ssl-keyfile $key

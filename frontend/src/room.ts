@@ -104,9 +104,9 @@ function edit(id: number) {
   const box = el("textarea", { "aria-label": "Correct your message" });
   box.value = m.text;
   const done = (save: boolean) => {
+    if (save && !conn?.online) return showToast("You're offline. Your correction is still here; save it in a moment.");
     editing = null;
-    if (save && !conn?.online) showToast("You're offline. Try again in a moment.");
-    else if (save) conn?.send({ type: "edit", message_id: id, text: box.value });
+    if (save) conn?.send({ type: "edit", message_id: id, text: box.value });
     const now = chat.items.find((x) => x.id === id);
     if (now) draw(now);
   };
@@ -180,7 +180,7 @@ async function endedView() {
 
 // ---- live ----------------------------------------------------------------------
 const dot = (colour: string) => { const d = el("span", { class: "person-dot", "aria-hidden": "true" }); d.dataset.colour = colour; return d; };
-const STATES = { speaking: "Speaking", listening: "Listening", muted: "Muted", offline: "Offline" };
+const STATES = { speaking: "Speaking", listening: "Listening", silent: "No sound", muted: "Muted", offline: "Offline" };
 
 function people(list: PersonState[]) {
   $("people").replaceChildren(...list.map((p) => {
@@ -195,7 +195,7 @@ function people(list: PersonState[]) {
 
 function live(token: string) {
   const uplink = new Uplink(crypto.getRandomValues(new Uint32Array(1))[0]);
-  let mic: Mic | null = null, starting = false, lastFrame = 0, startedAt = 0;
+  let mic: Mic | null = null, starting = false, over = false, lastFrame = 0, startedAt = 0;
   let problem: { title: string; hint: string } | null = null;
   let wake: WakeLockSentinel | null = null;
 
@@ -216,14 +216,19 @@ function live(token: string) {
     b.classList.toggle("on", !!mic);
     b.setAttribute("aria-pressed", String(!!mic));
     b.disabled = starting;
-    $("mic-note").textContent = mic ? "Your microphone is on" : "You are muted";
+    note();
+  };
+  const note = () => {
+    const text = !mic ? "You are muted" : performance.now() - lastFrame > 2000 ? "No sound comes from your microphone" : "Your microphone is on";
+    if ($("mic-note").textContent !== text) $("mic-note").textContent = text;
   };
 
   const keepAwake = async () => { wake = (await navigator.wakeLock?.request("screen").catch(() => null)) ?? null; };
 
+  function stopMic() { mic?.stop(); mic = null; }
+
   function mute() {
-    mic?.stop();
-    mic = null;
+    stopMic();
     uplink.pause();
     conn?.flush();
     conn?.send({ type: "mute", on: true });
@@ -239,6 +244,7 @@ function live(token: string) {
         uplink.push(buf, lastFrame - 30);
         conn?.flush();
       }, () => { mute(); showToast("The microphone was disconnected"); });
+      if (over) return stopMic();                    // the session went on without this page meanwhile
       lastFrame = performance.now();
       problem = null;
       conn?.send({ type: "mute", on: false });
@@ -249,12 +255,12 @@ function live(token: string) {
   $("mute").onclick = () => (mic ? mute() : void unmute());
 
   document.addEventListener("visibilitychange", () => { if (!document.hidden && mic) { mic.resume(); void keepAwake(); } });
-  window.addEventListener("beforeunload", (e) => { if (mic && uplink.behindSeconds > 3) e.preventDefault(); });
+  window.addEventListener("beforeunload", (e) => { if (!over && uplink.behindSeconds > 1) e.preventDefault(); });
   setInterval(() => {
     // Phones stop the sound of a hidden page or a locked screen without telling us.
     if (mic && performance.now() - lastFrame > 2000) { uplink.pause(); conn?.flush(); }
     if (startedAt && !ended) $("sub").textContent = duration(Date.now() - startedAt);
-    if (!ended) banner();
+    if (!over) { banner(); note(); }
   }, 1000);
 
   function onMessage(m: RoomMsg) {
@@ -269,7 +275,7 @@ function live(token: string) {
         void invite(m.room.code);
         show("live");
         if (m.messages) replaceAll(m.messages); else m.events?.forEach(apply);
-        if (mic) conn?.send({ type: "mute", on: false });
+        conn?.send({ type: "mute", on: !mic });           // it may have changed while offline
         break;
       case "message": apply(m); break;
       case "partial": { const i = chat.partial(m.id, m.text); if (i >= 0) place(m.id, i); break; }
@@ -287,20 +293,41 @@ function live(token: string) {
   function onChange(code?: number) {
     banner();
     if (code === undefined) return;
-    mic?.stop(); mic = null;
-    if (code === 4401) { api.forgetToken(roomId); void endedView(); }
-    else if (code === 4404 || ended) void endedView();
-    else if (code === 4409) notice("This session is open in another tab", "Only one tab at a time can use your microphone.", button("Use this tab", () => location.reload()));
-    else if (code === 4410) notice("This session is full", "Someone took your place while you were away. Try again when a person leaves.", button("Try again", () => location.reload()));
+    over = true;
+    stopMic();
+    uplink.pause();
+    const unsent = Math.round(uplink.behindSeconds);
+    const missing = unsent ? `About ${unsent} s of what you said could not be sent. ` : "";
+    const finished = () => endedView().then(() => {
+      if (!missing || !ended) return;
+      $("banner-title").textContent = "Some of your speech is missing";
+      $("banner-hint").textContent = missing;
+      $("banner").dataset.code = "network";
+      $("banner-close").hidden = false;
+      $("banner").hidden = false;
+      $("banner-close").onclick = () => ($("banner").hidden = true);
+    });
+    if (code === 4401) { api.forgetToken(roomId); void finished(); }
+    else if (code === 4404 || ended) void finished();
+    else if (code === 4409) notice("This session is open in another tab", missing + "Only one tab at a time can use your microphone.", button("Use this tab", () => location.reload()));
+    else if (code === 4410) notice("This session is full", missing + "Someone took your place while you were away. Try again when a person leaves.", button("Try again", () => location.reload()));
     else if (code === 4403) notice("This address isn't allowed", "Open Rambler with the link from the host.");
     else location.href = "/";
   }
 
-  $("leave").onclick = () => { mic?.stop(); mic = null; if (conn?.online) conn.send({ type: "leave" }); else location.href = "/"; };
+  $("leave").onclick = async () => {
+    const unsent = Math.round(uplink.behindSeconds);
+    if (!conn?.online && unsent && !(await confirmBox("Leave now?", `You're offline. About ${unsent} s of what you said has not been sent and will be lost.`, "Leave"))) return;
+    if (mic) mute();
+    if (conn?.online) return conn.send({ type: "leave" });
+    over = true;
+    location.href = "/";
+  };
   $("end").onclick = async () => {
     if (await confirmBox("End the session for everyone?", "The transcript is saved. Nobody can add to it afterwards.", "End session")) {
+      if (!conn?.online) return showToast("You're offline. Try again when you're connected.");
       if (mic) mute();
-      conn?.send({ type: "end" });
+      conn.send({ type: "end" });
       showToast("Finishing the last sentences…");
     }
   };

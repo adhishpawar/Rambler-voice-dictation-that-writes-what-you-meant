@@ -63,3 +63,18 @@ async def test_unexpected_failure_returns_raw():
 
 async def test_fillers_only_is_empty():
     assert (await clean_for_record(processor("x"), "um uh"))[0] == ""
+
+
+@pytest.mark.parametrize("said, wrote", [
+    ("it is -3 degrees", "It is 3 degrees."), ("up 5%", "Up 5."), ("it costs $5", "It costs 5."),
+    ("take one five", "Take 1.5."), ("take her to the ER now", "Take her to the now."), ("2+ edema", "2 edema"),
+    ("less than 38\u00b0", "Less than 38.")])
+def test_signs_and_units_are_words_too(said, wrote):
+    assert not same_words(said, wrote)
+
+
+@pytest.mark.parametrize("said, wrote", [
+    ("up five percent", "Up 5%."), ("it was 1.5 mm", "It was 1.5 mm."), ("minus three degrees", "-3 degrees"),
+    ("covid 19", "COVID-19"), ("pages 3-5", "Pages 3-5."), ("er take um two", "Take two.")])
+def test_the_same_meaning_in_signs_is_accepted(said, wrote):
+    assert same_words(said, wrote)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import math
@@ -15,7 +16,9 @@ from .room import Outbox, as_wire
 
 log = logging.getLogger("rambler.rooms")
 HELLO_S, ACK_S = 10.0, 0.5
-UNAUTHORIZED, FOREIGN, NOT_FOUND, REPLACED, SEAT_TAKEN, TOO_SLOW = 4401, 4403, 4404, 4409, 4410, 1013
+SILENT_S = 100.0                             # pages ping every 30 s, hidden ones about once a minute
+UNAUTHORIZED, FOREIGN, NOT_FOUND, REPLACED, SEAT_TAKEN = 4401, 4403, 4404, 4409, 4410
+SILENT, TRY_AGAIN = 4408, 1013               # the page connects again after these
 
 
 def same_origin(ws: WebSocket) -> bool:
@@ -75,12 +78,16 @@ def room_socket(manager: RoomManager, missing_key: bool) -> APIRouter:
     async def send_all(ws: WebSocket, box: Outbox) -> None:
         while (msg := await box.next()) is not None:
             await ws.send_json(msg)
-        await ws.close(TOO_SLOW if box.overflowed else box.close_code or 1000)
+        await ws.close(TRY_AGAIN if box.overflowed else box.close_code or 1000)
 
     async def confirm(box: Outbox, speaker) -> None:
         last = None
         while True:
-            acks = speaker.take_acks()
+            try:
+                acks = speaker.take_acks()
+            except Exception:                            # noqa: BLE001 - e.g. a locked database: try again
+                log.exception("the audio position could not be stored")
+                acks = None
             if acks and acks != last:
                 last = acks
                 box.push({"type": "ack", **acks})
@@ -118,8 +125,8 @@ def room_socket(manager: RoomManager, missing_key: bool) -> APIRouter:
             return await ws.close(NOT_FOUND)
         try:
             hello = await asyncio.wait_for(greet(ws), HELLO_S)
-        except asyncio.TimeoutError:
-            hello = None
+        except asyncio.TimeoutError:                     # e.g. a phone that was locked meanwhile
+            return await ws.close(SILENT)
         except WebSocketDisconnect:
             return None
         token, stream = (hello or {}).get("token"), _number((hello or {}).get("stream"))
@@ -127,8 +134,10 @@ def room_socket(manager: RoomManager, missing_key: bool) -> APIRouter:
         if p is None or stream is None:
             return await ws.close(UNAUTHORIZED)
         live = manager.live.get(room_id)
-        if live is None or live.room.state != "open":
+        if live is None or live.room.state == "ended":
             return await ws.close(NOT_FOUND)
+        if live.room.state != "open" or live.ending:
+            return await ws.close(TRY_AGAIN)              # the transcript is ready in a moment
         try:
             await manager.take_seat(live, p)
         except RoomError as e:
@@ -153,15 +162,18 @@ def room_socket(manager: RoomManager, missing_key: bool) -> APIRouter:
         box.push({"type": "people", "people": room.people()})
 
         tasks = [asyncio.create_task(send_all(ws, box)), asyncio.create_task(confirm(box, speaker))]
+        silent = False
         try:
             while True:
-                msg = await _receive(ws)
+                msg = await asyncio.wait_for(_receive(ws), SILENT_S)
                 if live.boxes.get(pid) is not box:       # replaced, left or ended: only wait for the close
                     continue
                 if isinstance(msg, bytes):
                     speaker.receive(msg)
                 else:
                     await control(live, p, box, msg)
+        except asyncio.TimeoutError:                     # a frozen page; its browser still keeps the socket open
+            silent = True
         except (WebSocketDisconnect, RuntimeError):      # RuntimeError: we have closed it ourselves
             pass
         finally:
@@ -173,6 +185,9 @@ def room_socket(manager: RoomManager, missing_key: bool) -> APIRouter:
                 del live.boxes[pid]
                 live.offline_since[pid] = live.empty_since = manager.now()
                 speaker.connected = False
-                room.set_person(pid, connected=False, delay_s=0)
+                room.set_person(pid, connected=False, silent=False, delay_s=0)
+        if silent:
+            with contextlib.suppress(RuntimeError):
+                await ws.close(SILENT)
 
     return api

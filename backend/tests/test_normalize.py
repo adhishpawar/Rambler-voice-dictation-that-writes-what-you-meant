@@ -1,4 +1,4 @@
-from rambler.normalize import match_case, normalize_command_text, normalize_numbers
+from rambler.normalize import match_case, normalize_command_text, normalize_numbers, strip_fillers
 
 
 def test_normalize_command_text():
@@ -14,3 +14,7 @@ def test_match_case():
     assert match_case("Saturday", "sunday") == "Sunday"
     assert match_case("NASA", "esa") == "ESA"
     assert match_case("blue", "Green") == "green"
+
+
+def test_capitals_are_not_a_filler():
+    assert strip_fillers("Er, take her to the ER now") == "take her to the ER now"

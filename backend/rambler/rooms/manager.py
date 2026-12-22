@@ -6,7 +6,7 @@ import collections
 import hashlib
 import logging
 import secrets
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
 
 from ..asr_base import ASRAdapter
@@ -26,6 +26,7 @@ CODES = [f"{n:04d}" for n in range(10_000)]
 COLOURS = ("cyan", "violet", "mint")
 WRONG_CODES, WRONG_WINDOW_MS = 5, 60_000
 SEAT_MS, EMPTY_MS = 120_000, 600_000         # offline before the seat is free; empty before the session ends
+LAST_WORDS_S = 15                            # audio that is still waiting when a session ends
 
 
 class RoomError(Exception):
@@ -62,6 +63,7 @@ class RoomManager:
         self._tracker = tracker
         self._wrong: dict[str, collections.deque[int]] = {}
         self._clock: asyncio.Task | None = None
+        self._background: set[asyncio.Task] = set()
 
     # ---- lifecycle ---------------------------------------------------------
     async def start(self) -> None:
@@ -76,6 +78,9 @@ class RoomManager:
     async def close(self) -> None:
         if self._clock:
             self._clock.cancel()
+        for task in self._background:
+            task.cancel()
+        await self.settled()
         for live in self.live.values():
             for sp in live.speakers.values():
                 await sp.close()
@@ -91,18 +96,27 @@ class RoomManager:
             except Exception:                              # noqa: BLE001 - must keep running
                 log.exception("housekeeping failed")
 
+    def _start(self, work: Coroutine) -> None:
+        task = asyncio.create_task(work)
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+
+    async def settled(self) -> None:
+        await asyncio.gather(*self._background, return_exceptions=True)
+
     async def tick(self) -> None:
+        """Never waits for one person's audio: the others need their turn."""
         now = self.now()
         for room_id, live in list(self.live.items()):
             for sp in live.speakers.values():
                 sp.tick()
             for pid, since in list(live.offline_since.items()):
                 if now - since >= SEAT_MS:
-                    await self.leave(live, pid)
+                    self._start(self.leave(live, pid))
             if live.boxes:
                 live.empty_since = now
-            elif now - live.empty_since >= EMPTY_MS:
-                await self.end(room_id)
+            elif now - live.empty_since >= EMPTY_MS and live.ending is None:
+                self._start(self.end(room_id))
 
     # ---- sessions ----------------------------------------------------------
     async def create(self, title: str, name: str, device: str) -> tuple[Live, str]:
@@ -141,12 +155,16 @@ class RoomManager:
 
     async def _end(self, live: Live) -> None:
         try:
-            await asyncio.wait_for(asyncio.gather(*(sp.finish() for sp in live.speakers.values())), 5)
+            await asyncio.wait_for(asyncio.gather(*(sp.finish() for sp in live.speakers.values())),
+                                   LAST_WORDS_S)
         except asyncio.TimeoutError:
             log.warning("room %s: some audio was still waiting when the session ended", live.room.id)
+            for sp in live.speakers.values():
+                await sp.give_up()
         await live.room.end()
         for box in live.boxes.values():
             box.close(1000)
+        live.boxes.clear()                                 # audio on its way is not read any more
         for sp in live.speakers.values():
             await sp.close()
         await live.room.close()
@@ -188,8 +206,8 @@ class RoomManager:
         self.store.set_left(participant_id, self.now())
         live.room.remove_person(participant_id)
         live.speakers[participant_id].connected = False
-        await live.speakers[participant_id].finish()
         await live.room.log("left", participant_id)
+        await live.speakers[participant_id].finish()
 
     @staticmethod
     def _check_seat(live: Live) -> None:

@@ -66,6 +66,7 @@ class Speaker:
         self._down_until = 0                 # the speech service failed; leave it alone until then
         self._lost_from: int | None = None   # audio since then could not be transcribed
         self._lost_to = 0
+        self._over = False                   # the session has ended: start nothing any more
 
     # ---- connection side (never waits) -------------------------------------
     def open(self, stream: int, origin_ms: int, saved: tuple[int, int] | None) -> int:
@@ -103,7 +104,7 @@ class Speaker:
         self._received, self._last_packet_at = seq, now
         self._put(_Packet(kind, self._base + seq, at, pcm))
         lag = (now - at - PACKET_MS) // 1000
-        self.room.set_person(self.id, delay_s=lag if kind == AUDIO and lag >= 3 else 0)
+        self.room.set_person(self.id, silent=False, delay_s=lag if kind == AUDIO and lag >= 3 else 0)
 
     @property
     def stream(self) -> int | None:
@@ -126,9 +127,11 @@ class Speaker:
 
     def tick(self) -> None:
         """Call about once a second: closes a sentence whose audio has stopped coming."""
-        limit = IDLE_MS if self.connected else OFFLINE_MS
-        if self._pipe.speaking and self._queue.empty() and self._now() - self._last_packet_at >= limit:
+        quiet_ms = self._now() - self._last_packet_at
+        if self._pipe.speaking and self._queue.empty() and quiet_ms >= (IDLE_MS if self.connected else OFFLINE_MS):
             self._put(None)
+        # Unmuted, but nothing arrives: others should not think this person is being recorded.
+        self.room.set_person(self.id, silent=self.connected and not self.room.is_muted(self.id) and quiet_ms >= IDLE_MS)
 
     def stats(self) -> dict:
         total = self.run.snapshot()["total"]
@@ -144,15 +147,37 @@ class Speaker:
     async def idle(self) -> None:
         await self._queue.join()
 
+    async def give_up(self) -> None:
+        """The session ends now: speech that is still waiting is shown as missing."""
+        for item in await self._stop():
+            if isinstance(item, _Packet) and item.kind == AUDIO:
+                self._lost_from = item.at if self._lost_from is None else self._lost_from
+                self._lost_to = item.at + PACKET_MS
+            elif isinstance(item, _Gap):
+                await self._gap(item.at, item.seconds)
+        await self._show_lost()
+
     async def close(self) -> None:
+        await self._stop()
+        await self._pipe.close()
+
+    async def _stop(self) -> list:
+        """Returns what was still waiting."""
+        self._over = True
         if self._task:
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)
             self._task = None
-        await self._pipe.close()
+        left = []
+        while not self._queue.empty():               # also releases whoever waits in idle()
+            left.append(self._queue.get_nowait())
+            self._queue.task_done()
+        return left
 
     # ---- processing --------------------------------------------------------
     def _put(self, item: _Packet | _Gap | None) -> None:
+        if self._over:
+            return
         if self._task is None:
             self._task = asyncio.create_task(self._work())
         self._queue.put_nowait(item)

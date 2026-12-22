@@ -1,11 +1,15 @@
+import asyncio
 import json
+import sqlite3
+import time
 
 import pytest
 from starlette.websockets import WebSocketDisconnect
 
 from fakes import SILENCE, SPEECH, FakeASR
+from rambler.rooms import socket
 from rambler.rooms.uplink import AUDIO, HEADER
-from test_room_api import T0, World, create, join
+from test_room_api import T0, World, create, join, tick
 
 
 @pytest.fixture
@@ -242,3 +246,75 @@ def test_bad_json_or_wrong_field_types_do_not_end_the_session(pair):
         a.ws.send_text(text)
     a.sync(); a.speak()
     assert b.wait("message", status="clean")["text"] == "Hello."
+
+
+def test_slow_hello_may_try_again(c, monkeypatch):
+    monkeypatch.setattr(socket, "HELLO_S", 0.1)                 # a phone that was locked while connecting
+    room = create(c)
+    assert Device(c, room.id, room.token, hello=False).closed() == 4408
+
+
+def test_silent_connection_is_closed_and_shown_offline(c, monkeypatch):
+    monkeypatch.setattr(socket, "SILENT_S", 0.2)                # a frozen page still answers the browser's own pings
+    room = create(c)
+    d = Device(c, room.id, room.token)
+    assert d.closed() == 4408
+    assert c.manager.live[room.id].room.people()[0]["state"] == "offline"
+
+
+def test_reconnecting_while_the_session_is_ending_may_try_again(c, pair):
+    a, _ = pair
+    c.manager.live[a.room.id].room.state = "ending"
+    d = Device(c, a.room.id, a.token, hello=False)
+    d.send(type="hello", token=a.token, stream=1)
+    assert d.closed() == 1013
+    c.manager.live[a.room.id].room.state = "open"
+
+
+def test_audio_on_its_way_when_the_session_ends_starts_nothing(c, pair):
+    a, b = pair
+    live, pid = c.manager.live[a.room.id], b.welcome["me"]["id"]
+    speaker = live.speakers[pid]
+
+    async def end():
+        await c.manager.end(a.room.id)
+        speaker.receive(HEADER.pack(AUDIO, 0, 0) + SPEECH * 3)
+        await asyncio.sleep(0.02)
+        return speaker._task, live.boxes
+    assert c.portal.call(end) == (None, {})
+
+
+def test_confirmations_survive_a_storage_error(c, pair, monkeypatch):
+    a, _ = pair
+    real, failed = c.manager.store.save_audio, []
+
+    def once(*args):
+        if not failed:
+            failed.append(1)
+            raise sqlite3.OperationalError("database is locked")
+        return real(*args)
+    monkeypatch.setattr(c.manager.store, "save_audio", once)
+    a.speak()
+    end = time.monotonic() + 5
+    while time.monotonic() < end:
+        a.sync()
+        if failed and any(m["type"] == "ack" and m["received"] == 21 for m in a.got):
+            return
+        time.sleep(0.05)
+    pytest.fail("no confirmation after the error")
+
+
+def test_one_failing_speech_service_does_not_hold_up_housekeeping(c, pair):
+    a, b = pair
+
+    class Down(FakeASR):
+        async def connect(self): raise OSError("no route")
+    sp = c.manager.live[a.room.id].speakers[a.welcome["me"]["id"]]
+    sp._pipe._asr, sp._retry_s = Down(), 0.1
+    a.speak(); a.sync(); a.close(); b.sync()
+    c.world.time += 121_000
+    began = time.monotonic()
+    c.portal.call(c.manager.tick)
+    assert time.monotonic() - began < 0.5
+    b.sync()
+    assert [p["name"] for p in c.manager.live[a.room.id].room.people()] == ["Bo"]

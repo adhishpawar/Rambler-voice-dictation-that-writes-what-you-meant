@@ -59,6 +59,7 @@ def c(world):
 def tick(c, ms):
     c.world.time += ms
     c.portal.call(c.manager.tick)
+    c.portal.call(c.manager.settled)
 
 
 def test_create_list_join(c):
