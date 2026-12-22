@@ -173,6 +173,13 @@ async def test_future_time_is_limited_to_now(rig):
     assert rig.store.messages(rig.id)[0].started_at == rig.time
 
 
+async def test_a_sentence_never_ends_before_it_begins(rig):
+    rig.sp.set_origin(9_000_000)                                  # every packet gets the same limited time
+    await rig.send(range(8)); await rig.send(range(8, 22), QUIET)
+    m = rig.store.messages(rig.id)[0]
+    assert m.status == "clean" and m.ended_at >= m.started_at
+
+
 async def test_receive_does_not_wait_for_slow_speech_service(rig):
     gate = asyncio.Event()
 

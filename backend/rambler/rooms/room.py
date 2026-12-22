@@ -248,7 +248,7 @@ class Room:
 
         if self._by_utt.pop(ev.utt, None):
             self._send_people()
-        m.ended_at = ev.utt.end_ms
+        m.ended_at = max(m.started_at, ev.utt.end_ms)
         text = ev.text.strip() if ev.kind == "final" else ""
         plain = sentence_case(strip_fillers(text))
         if plain:
