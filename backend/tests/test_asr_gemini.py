@@ -220,3 +220,117 @@ def test_map_message_ignores_model_output():
                           input_transcription=SimpleNamespace(text="Hi."), generation_complete=True, turn_complete=False)
     assert map_message(SimpleNamespace(server_content=sc2, usage_metadata=None)) == [
         ("interim", "hi"), ("final_part", "Hi."), ("done",)]
+
+
+# ---- issue #2: the next utterance starts before the previous final has arrived ------------------
+def collect(asr):
+    finals, events = [], []
+
+    async def read():
+        async for ev in asr.events():
+            events.append(ev)
+            if ev.kind == "final":
+                finals.append(ev.text)
+
+    return finals, events, asyncio.create_task(read())
+
+
+def reply(tr, text):
+    tr.push(("final_part", text)); tr.push(("done",))
+
+
+async def say(asr, frames=4):
+    await asr.activity_start()
+    for _ in range(frames):
+        await asr.send_audio(FRAME)
+
+
+async def test_early_second_utterance_gets_its_own_final():
+    tr = FakeTransport()
+    asr = make(tr, finalize_timeout_s=1.0); await asr.connect()
+    finals, _, reader = collect(asr)
+    await say(asr); await asr.activity_end()
+    await say(asr)                                              # before the first reply
+    reply(tr, "FIRST."); await asyncio.sleep(0.3)
+    await asr.activity_end(); reply(tr, "SECOND."); await asyncio.sleep(0.3)
+    assert finals == ["FIRST.", "SECOND."]
+    assert tr.started == 2 and sum(tr.sent) == 2 * 4 * len(FRAME)         # no audio lost
+    reader.cancel(); await asr.close()
+
+
+async def test_second_utterance_can_finish_before_the_first_reply():
+    tr = FakeTransport()
+    asr = make(tr, finalize_timeout_s=1.0); await asr.connect()
+    finals, _, reader = collect(asr)
+    await say(asr); await asr.activity_end()
+    await say(asr); await asr.activity_end()                    # both spoken, nothing back yet
+    reply(tr, "FIRST."); await asyncio.sleep(0.3)
+    reply(tr, "SECOND."); await asyncio.sleep(0.3)
+    assert finals == ["FIRST.", "SECOND."] and tr.ended == 2
+    reader.cancel(); await asr.close()
+
+
+async def test_first_reply_timing_out_does_not_merge_utterances():
+    tr = FakeTransport()
+    asr = make(tr, finalize_timeout_s=0.1); await asr.connect()
+    finals, _, reader = collect(asr)
+    await say(asr); await asr.activity_end()
+    await say(asr)
+    await asyncio.sleep(0.9)                                    # the first never answers
+    await asr.activity_end(); reply(tr, "SECOND."); await asyncio.sleep(0.3)
+    assert finals == ["", "SECOND."]
+    reader.cancel(); await asr.close()
+
+
+async def test_late_done_of_the_first_does_not_empty_the_second():
+    tr = FakeTransport()
+    asr = make(tr, finalize_timeout_s=1.0, grace_s=0.05); await asr.connect()
+    finals, _, reader = collect(asr)
+    await say(asr); await asr.activity_end()
+    await say(asr); await asr.activity_end()
+    tr.push(("final_part", "FIRST.")); await asyncio.sleep(0.2)          # final sent after the grace period
+    tr.push(("done",)); await asyncio.sleep(0.1)                         # its "done" trails behind
+    reply(tr, "SECOND."); await asyncio.sleep(0.3)
+    assert finals == ["FIRST.", "SECOND."]
+    reader.cancel(); await asr.close()
+
+
+async def test_old_partials_are_not_shown_once_the_next_utterance_began():
+    tr = FakeTransport()
+    asr = make(tr, finalize_timeout_s=1.0); await asr.connect()
+    _, events, reader = collect(asr)
+    await say(asr); await asr.activity_end()
+    await say(asr)
+    tr.push(("interim", "delete last word")); await asyncio.sleep(0.05)
+    assert [e for e in events if e.kind == "partial"] == []     # would shorten the new utterance's silence
+    reader.cancel(); await asr.close()
+
+
+async def test_held_utterance_cost_goes_to_its_own_owner(tmp_path):
+    from rambler.usage import current_utterance
+
+    class Owner:
+        def __init__(self): self.rows, self.run = [], self
+        id = "run"
+        def add(self, row): pass                        # the tracker already appends to rows
+
+    tracker = UsageTracker(tmp_path / "u.jsonl")
+    tr = FakeTransport()
+    asr = GeminiLiveASR(Factory(tr), model="m", tracker=tracker, finalize_timeout_s=1.0)
+    await asr.connect()
+    _, _, reader = collect(asr)
+    first, second = Owner(), Owner()
+
+    async def end_for(owner):
+        token = current_utterance.set(owner)
+        try:
+            await asr.activity_end()
+        finally:
+            current_utterance.reset(token)
+
+    await say(asr); await end_for(first)
+    await say(asr); await end_for(second)
+    reply(tr, "FIRST."); await asyncio.sleep(0.3)
+    reply(tr, "SECOND."); await asyncio.sleep(0.3)
+    assert (len(first.rows), len(second.rows)) == (1, 1)
+    reader.cancel(); await asr.close()
