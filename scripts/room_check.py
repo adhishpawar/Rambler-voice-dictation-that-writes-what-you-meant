@@ -112,11 +112,14 @@ class Person:
             self.script += [BASE_LEVEL + STEP * n] * round(rng.uniform(0.7, 1.3) * 1000 / PACKET_MS)
         self.script += [0] * 20
         self.done = asyncio.Event()
+        self.paused_s = 0.0                                            # the computer slept or was far too busy
 
     async def record(self, t0: float) -> None:
         self.t0 = t0
         for i, amp in enumerate(self.script):
             await asyncio.sleep(max(0.0, t0 + (i + 1) * PACKET_MS / 1000 - time.monotonic()))
+            late = time.monotonic() - t0 - (i + 1) * PACKET_MS / 1000
+            self.paused_s = max(self.paused_s, late)
             self.packets[i] = HEADER.pack(AUDIO, i, i * PACKET_MS) + np.full(SAMPLES, amp, np.int16).tobytes()
             self.seq = i + 1
         while self.packets and max(self.packets) > self.received:
@@ -227,22 +230,31 @@ async def check(port: int, kbit: float, seconds: float, seed: int) -> bool:
             server.kill(); server.wait()
 
     names = {p["id"]: p["name"] for p in got["people"]}
-    shown = [(int(w), names[m["participant_id"]], m["started_at"] / 1000) for m in texts
+    shown = [(int(w), names[m["participant_id"]], m["started_at"] / 1000, m["ended_at"] / 1000) for m in texts
              for w in m["text"].replace(".", "").split() if w.isdigit() and "seconds" not in m["text"]]
-    counts = collections.Counter(n for n, _, _ in shown)
+    counts = collections.Counter(n for n, *_ in shown)
     lost = sorted(set(expected) - set(counts))
+    # A device that stops for 5 s in mid-sentence gets two messages, one for each part. Parts do not overlap in time;
+    # a repeat does.
+    split = repeated = 0
+    for n in counts:
+        parts = sorted((a, b) for k, _, a, b in shown if k == n)
+        for (_, end), (begin, _) in zip(parts, parts[1:]):
+            split, repeated = (split + 1, repeated) if begin >= end - 0.05 else (split, repeated + 1)
     result = {
         "sentences": len(expected), "shown": len(counts), "lost": len(lost),
-        "repeated": sum(c - 1 for c in counts.values()),
-        "wrong_speaker": sum(expected[n][0] != who for n, who, _ in shown if n in expected),
+        "repeated": repeated, "split": split,
+        "wrong_speaker": sum(expected[n][0] != who for n, who, *_ in shown if n in expected),
         # Sentences that began within 0.2 s of each other may stand either way round.
         "out_of_order": sum(expected[a[0]][1] > expected[b[0]][1] + 0.2 for a, b in zip(shown, shown[1:])),
         "gaps": sum(m["status"] == "gap" for m in got["messages"]), "failed": sum(m["status"] == "failed" for m in texts),
     }
-    worst = max((abs(at - expected[n][1]) for n, _, at in shown), default=0)
+    worst = max((abs(min(a for k, _, a, _ in shown if k == n) - expected[n][1]) for n in counts), default=0)
+    paused = max(p.paused_s for p in people)
     print(f"{kbit:.0f} kbit/s, {seconds:.0f} s: {result}, largest time error {worst * 1000:.0f} ms, "
-          f"last text {took:.0f} s after the last word" + (f", lost {lost}" if lost else ""))
-    return all(result[k] == 0 for k in ("lost", "repeated", "wrong_speaker", "out_of_order", "gaps", "failed"))
+          f"last text {took:.0f} s after the last word" + (f", lost {lost}" if lost else "")
+          + (f". The computer stood still for up to {paused:.0f} s: turn off sleep for a clean run" if paused > 2 else ""))
+    return all(result[k] == 0 for k in ("lost", "repeated", "wrong_speaker", "out_of_order", "gaps", "failed")) and (paused > 2 or not split)
 
 
 if __name__ == "__main__":
