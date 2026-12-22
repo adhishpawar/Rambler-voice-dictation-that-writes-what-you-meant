@@ -18,6 +18,9 @@ class Utterance:
     speech_end: float | None = None
     dropped: bool = False                      # noise burst: its transcript is discarded
     command_mode: bool = False
+    start_ms: int = 0                          # when it was spoken, on the clock the caller feeds in
+    end_ms: int = 0
+    first_seq: int = 0                         # oldest audio packet it needs, pre-roll included
     rows: list[dict] = field(default_factory=list)
     done: bool = False
 
