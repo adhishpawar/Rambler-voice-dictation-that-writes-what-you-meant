@@ -410,3 +410,47 @@ async def test_failed_renewal_keeps_the_utterance():
     await say(asr); await asr.activity_end(); await asyncio.sleep(0.05)        # renewal fails: no transport left
     assert finals == ["Still here."]
     reader.cancel(); await asr.close()
+
+
+class Confirming(FakeTransport):
+    """Like Google: says when all audio has arrived, and never answers noise."""
+    def __init__(self, on_end=(), after=0.0):
+        super().__init__(on_end)
+        self.after = after
+
+    async def delivered(self): await asyncio.sleep(self.after)
+
+
+async def test_noise_does_not_hold_up_the_next_utterance():
+    tr = Confirming()
+    began = asyncio.get_running_loop().time()
+    asr, finals, events, reader = await finals_after_one_utterance(tr, wait=0.3, finalize_timeout_s=20, quiet_s=0.1,
+                                                              retry_final=True)
+    assert [(f.text, f.complete) for f in finals] == [("", True)] and not tr.closed        # not asked again
+    tr.on_end = [("final_part", "Next."), ("done",)]
+    await say(asr); await asr.activity_end(); await asyncio.sleep(0.1)
+    assert events[-1].text == "Next." and asyncio.get_running_loop().time() - began < 1
+    reader.cancel(); await asr.close()
+
+
+async def test_slow_upload_is_not_taken_for_noise():
+    tr = Confirming(after=0.4)
+
+    async def answer():
+        await asyncio.sleep(0.45); reply(tr, "Slow but here.")
+    asr, finals, _, reader = await finals_after_one_utterance(tr, wait=0.2, answer=answer, finalize_timeout_s=20,
+                                                              quiet_s=0.15, retry_final=True)
+    assert [(f.text, f.complete) for f in finals] == [("Slow but here.", True)]
+    reader.cancel(); await asr.close()
+
+
+async def test_words_heard_live_are_worth_the_long_wait():
+    tr = Confirming()
+    tr.push(("interim", "Hello the"))
+
+    async def answer():
+        await asyncio.sleep(0.4); reply(tr, "Hello there.")
+    asr, finals, _, reader = await finals_after_one_utterance(tr, wait=0.2, answer=answer, finalize_timeout_s=20,
+                                                              quiet_s=0.1, retry_final=True)
+    assert [(f.text, f.complete) for f in finals] == [("Hello there.", True)]
+    reader.cancel(); await asr.close()

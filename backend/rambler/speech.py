@@ -129,7 +129,8 @@ class SpeechPipeline:
             elif ev.kind == "final":
                 utt = self._utts.popleft() if self._utts else None
                 kind = "ignored" if utt and utt.dropped else "final"
-                await self._emit(SpeechEvent(kind, utt, ev.text, complete=ev.complete))
+                # Noise needs no transcript, so nothing is missing without one.
+                await self._emit(SpeechEvent(kind, utt, ev.text, complete=ev.complete or kind == "ignored"))
             elif ev.kind == "status":
                 if ev.text == "error":
                     await self._abandon()

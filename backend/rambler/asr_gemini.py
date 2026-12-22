@@ -9,6 +9,9 @@ Behaviour verified with scripts/live_probe.py:
 
 Server messages carry no utterance id, so only one utterance is on the wire at a time: whatever is said
 while the previous one is still being transcribed is held back and sent once that transcript is in.
+
+Noise (a click, a breath, a fan) gets no answer at all, while real speech has interim text before it ends. So once
+Google has all the audio and not one word has come, waiting on would only hold up what is said next.
 """
 from __future__ import annotations
 
@@ -76,9 +79,9 @@ class GeminiLiveASR:
                  tracker: UsageTracker | None = None, max_retries: int = 3, backoff_s: float = 0.2,
                  finalize_timeout_s: float = 3.0, chunk_ms: int = 100, session_max_s: float = 540.0,
                  buffer_cap_s: float = 30.0, grace_s: float = 0.15, settle_s: float = 0.5,
-                 retry_final: bool = False):
+                 retry_final: bool = False, quiet_s: float = 2.0):
         self._factory, self.model, self.tracker = transport_factory, model, tracker
-        self.grace_s, self.settle_s = grace_s, settle_s
+        self.grace_s, self.settle_s, self.quiet_s = grace_s, settle_s, quiet_s
         self.retry_final = retry_final          # ask again on a new connection when no transcript comes
         self._busy = False                      # an ended utterance is still waiting for its transcript
         self._held: collections.deque = collections.deque()      # (op, audio, context) said in the meantime
@@ -259,7 +262,7 @@ class GeminiLiveASR:
         await self._q.put(AsrEvent("final", text, complete=answered))
         if not answered and self.retry_final:
             await self._ask_again()                 # an answer that still comes must not reach the next utterance
-        elif not self._done.is_set():               # let its trailing "done" pass before the next one starts
+        elif not self._done.is_set() and (self._parts or not answered):     # let its trailing "done" pass first
             try:
                 await asyncio.wait_for(self._done.wait(), self.settle_s)
             except asyncio.TimeoutError:
@@ -281,23 +284,51 @@ class GeminiLiveASR:
 
     async def _transcript_arrived(self) -> bool:
         """Wait for `generation_complete`, or `grace_s` after the last transcript part (the done event can
-        trail the transcript by ~300 ms). False if nothing came within the overall timeout."""
+        trail the transcript by ~300 ms). False if nothing came within the overall timeout. Noise counts as
+        answered: see the module docstring."""
         t0 = time.monotonic()
-        while True:
-            remaining = self.finalize_timeout_s - (time.monotonic() - t0)
-            if remaining <= 0:
-                log.info("no generation_complete within %.1fs; finalizing with what arrived", self.finalize_timeout_s)
-                break
-            try:
-                await asyncio.wait_for(self._wake.wait(), min(self.grace_s if self._parts else remaining, remaining))
-            except asyncio.TimeoutError:
-                if self._parts:
-                    break                      # transcript is in and nothing more followed
-                continue
-            self._wake.clear()
-            if self._done.is_set():
-                break
+        asked, heard_all = None, None                # the transport, and when it had all the audio
+        checks: list[asyncio.Task] = []
+        try:
+            while True:
+                if asked is not self._tr:            # also after a reconnect, which sends the audio again
+                    asked, heard_all = self._tr, None
+                    checks.append(asyncio.create_task(self._delivery(asked)))
+                if heard_all is None and checks[-1].done():
+                    heard_all = checks[-1].result()
+                if heard_all is not None and not self._parts and not self._last_interim \
+                        and time.monotonic() - heard_all >= self.quiet_s:
+                    log.info("no words in %.1f s of sound", len(self._utt_audio) / BYTES_PER_SEC)
+                    return True
+                remaining = self.finalize_timeout_s - (time.monotonic() - t0)
+                if remaining <= 0:
+                    log.warning("no transcript within %.1fs", self.finalize_timeout_s)
+                    break
+                try:
+                    await asyncio.wait_for(self._wake.wait(),
+                                           min(self.grace_s if self._parts else 0.1, remaining))
+                except asyncio.TimeoutError:
+                    if self._parts:
+                        break                        # transcript is in and nothing more followed
+                    continue
+                self._wake.clear()
+                if self._done.is_set():
+                    break
+        finally:
+            for c in checks:
+                c.cancel()
         return bool(self._parts) or self._done.is_set()
+
+    @staticmethod
+    async def _delivery(tr: LiveTransport | None) -> float | None:
+        """When the other side had received everything sent so far; None if that cannot be known."""
+        if tr is None or not hasattr(tr, "delivered"):
+            return None
+        try:
+            await tr.delivered()
+        except Exception:                            # noqa: BLE001 - a dead connection is noticed elsewhere
+            return None
+        return time.monotonic()
 
     def _record_usage(self, text: str) -> None:
         if not self.tracker:
@@ -376,6 +407,10 @@ class GenaiLiveTransport:
     async def activity_end(self) -> None:
         from google.genai import types
         await self._session.send_realtime_input(activity_end=types.ActivityEnd())
+
+    async def delivered(self) -> None:
+        """Returns once Google has all audio sent so far: the answer to a ping cannot overtake it."""
+        await (await self._session._ws.ping())
 
     async def events(self) -> AsyncIterator[tuple]:
         while True:                                  # receive() may end after a turn; re-enter it

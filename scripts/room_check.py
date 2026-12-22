@@ -30,6 +30,7 @@ import numpy as np                                                    # noqa: E4
 from rambler.rooms.uplink import AUDIO, HEADER, PACKET_MS             # noqa: E402
 
 SAMPLES = 480 * 3
+CLICK = 30_000
 BASE_LEVEL, STEP = 2000, 8                                            # sentence n is a tone of level 2000 + 8n
 
 
@@ -56,10 +57,14 @@ class StandIn:
         await self.link.send(len(pcm) * 4 // 3 + 160)                 # base64 inside JSON
         self.audio.extend(pcm)
 
+    async def delivered(self): await self.link.send(0)
+
     async def activity_end(self):
         x = np.abs(np.frombuffer(bytes(self.audio), dtype=np.int16))
         levels = collections.Counter(x[x >= BASE_LEVEL].tolist())
         spoken = [n for n, count in levels.items() if count > SAMPLES and (n - BASE_LEVEL) % STEP == 0]
+        if np.count_nonzero(x >= BASE_LEVEL) < 2 * SAMPLES:
+            return                                                    # like Google: noise gets no answer
         text = " and ".join(f"sentence {(n - BASE_LEVEL) // STEP}" for n in sorted(spoken))
         await asyncio.sleep(0.3)
         self.q.put_nowait(("final_part", text or f"I heard {len(self.audio) / 32000:.0f} seconds of sound"))
@@ -108,6 +113,8 @@ class Person:
         self.script: list[int] = []                                    # level of each packet, 0 = silence
         for n in numbers:
             self.script += [0] * round((gap_s * rng.uniform(0.6, 1.4) + 1.3) * 1000 / PACKET_MS)
+            if n % 2:                                                  # a click, over well before the sentence
+                self.script[-14] = CLICK
             self.spoken[n] = len(self.script) * PACKET_MS / 1000
             self.script += [BASE_LEVEL + STEP * n] * round(rng.uniform(0.7, 1.3) * 1000 / PACKET_MS)
         self.script += [0] * 20

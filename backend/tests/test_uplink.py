@@ -263,3 +263,11 @@ async def test_giving_up_shows_the_speech_that_was_still_waiting(rig):
     [gap] = [m for m in rig.store.messages(rig.id) if m.status == "gap"]
     assert 8_000 <= gap.ended_at - gap.started_at <= 9_000
     rig.sp.receive(packet(100)); await asyncio.wait_for(rig.sp.finish(), 1)         # nothing starts again
+
+
+async def test_a_short_noise_without_an_answer_leaves_no_message(rig):
+    class Mute(FakeASR):
+        async def activity_end(self): await self.q.put(AsrEvent("final", "", complete=False))
+    rig.use(Mute)
+    await rig.send(range(1)); await rig.send(range(1, 15), QUIET)
+    assert rig.rows() == []
